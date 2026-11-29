@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.venv/
+.venv-*/
+build/
+dist/
+.DS_Store
+
+# Run outputs
+results/
+/plan.json
+/data/
+
+# Simulation assets: a separate download (the roboclock-assets dataset, see README.md).
+# They are copied to /assets and to the assets/ folder of each environment package.
+assets/

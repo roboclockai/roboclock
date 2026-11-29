@@ -1,0 +1,4 @@
+# Isaac Sim 5.1 runtime: Python 3.11, Linux GLIBC >= 2.35, NVIDIA RTX GPU.
+# For Isaac Sim 6.0.1 (Python 3.12) install `-e .[sim6]` instead; see docs/usage.md.
+--extra-index-url https://pypi.nvidia.com
+-e .[sim]
