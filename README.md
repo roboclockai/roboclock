@@ -36,6 +36,7 @@ benchmarks mostly score spatial correctness and task completion. **RoboClock mea
 
 ## News
 
+- **December 2026** — Released our latest fine-tuned checkpoints: [π0.5](https://huggingface.co/Roboclockai/pi05-roboclock), [X-VLA](https://huggingface.co/Roboclockai/xvla-roboclock), [OpenWAM-α](https://huggingface.co/Roboclockai/openwam-roboclock), and [InternW0-Δ](https://huggingface.co/Roboclockai/internw0-delta-roboclock).
 - **November 2026** — Released the [RoboClock paper](https://arxiv.org/abs/2611.32233), the code, the [simulation assets](https://huggingface.co/datasets/Roboclockai/roboclock-assets), and one oracle demonstration for each of the 60 tasks.
 
 ## ✨ Highlights
