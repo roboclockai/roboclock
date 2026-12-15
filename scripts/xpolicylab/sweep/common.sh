@@ -26,6 +26,8 @@ START_SETTLE=${START_SETTLE:-40}                  # extra seconds between start-
 START_LOCK=${START_LOCK:-${TMPDIR:-/tmp}/.isaac-start.lock}
 # roboclock checks `vulkaninfo --summary` before Isaac starts. On a busy node it takes 5-35 s, so the 15 s
 # default fails healthy start-ups as "Vulkan cannot enumerate a GPU".
+# One evaluation_id for every client of the sweep's policy servers (the server rejects a second id).
+export XPOLICYLAB_EVALUATION_ID=${XPOLICYLAB_EVALUATION_ID:-roboclock-sweep}
 export ROBOCLOCK_VULKAN_PROBE_TIMEOUT=${ROBOCLOCK_VULKAN_PROBE_TIMEOUT:-120}
 
 # Isaac Sim's graphics libraries (vulkan, GLU, Xt), where the image does not have them in ldconfig: the
@@ -101,6 +103,13 @@ model_cfg() {
               PORT_BASE=6220; WALL_PER_SIM=10; FRAMEVAR=G05_FRAME_DIR ;;
     openwam)  POLICY=roboclock.envs.lab.policies.openwam:make;  SERVE=serve_openwam.sh;  PER_GPU=2; SLOTS_PER_GPU=3; SHARE=yes
               PORT_BASE=6240; WALL_PER_SIM=10; FRAMEVAR=OPENWAM_FRAME_DIR ;;
+    # An OpenWAM fine-tune (scripts/train45, role C): checkpoint dir OPENWAMFT_CKPT_DIR, prompt-embed cache off
+    # (every query is a new prompt), env time in the prompt as in training.
+    openwamft) POLICY=roboclock.envs.lab.policies.openwam:make; SERVE=serve_openwam.sh; PER_GPU=2; SLOTS_PER_GPU=3; SHARE=yes
+              SERVE_ARGS="${OPENWAMFT_CKPT_DIR:-/nonexistent/set-OPENWAMFT_CKPT_DIR}"
+              SERVE_ENV="OPENWAM_DEPLOY_CONFIG=${OPENWAMFT_DEPLOY_CONFIG:-$TRAIN45_DIR/C_openwam/deploy_nocache.yaml}"
+              EPISODE_ENV="XPOLICYLAB_PROMPT_TIME=1"
+              PORT_BASE=6400; WALL_PER_SIM=10; FRAMEVAR=OPENWAM_FRAME_DIR ;;
     pi05)     POLICY=roboclock.envs.lab.policies.xpolicylab:make; POLICY_ARGS=""; SERVE=serve_pi05.sh; SERVE_ARGS=0
               SERVE_ENV=XLA_PYTHON_CLIENT_MEM_FRACTION=0.25;  PER_GPU=1; SLOTS_PER_GPU=3; SHARE=yes
               PORT_BASE=6260; WALL_PER_SIM=4 ;;

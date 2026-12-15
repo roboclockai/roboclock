@@ -144,7 +144,11 @@ class Connection:
         threading.Thread(target=self.loop.run_forever, name="xpolicylab", daemon=True).start()
         self.timeout = timeout
         self.socket = self.run(self.open(url, cookie))
-        self.evaluation_id = f"roboclock-{uuid.uuid4().hex[:12]}"
+        # XPolicyLab's server binds to the first evaluation_id it sees and rejects any other, so every
+        # client of one server (warm-up, then each episode's process) must send the same one.
+        self.evaluation_id = (
+            os.environ.get("XPOLICYLAB_EVALUATION_ID") or f"roboclock-{uuid.uuid4().hex[:12]}"
+        )
         self.server_instance = self.request("hello", {}).get("server_instance_id")
 
     def run(self, coroutine):
