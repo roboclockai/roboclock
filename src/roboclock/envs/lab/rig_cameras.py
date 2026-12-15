@@ -43,15 +43,17 @@ X5A_URDF = (
 )
 
 
-def camera_spec(name):
+def camera_spec(name, realtime=False):
+    if realtime and name != "cam_head":
+        return {**robodojo_rig.WRIST_CAMERA, "resolution": (320, 240)}
     return robodojo_rig.HEAD_CAMERA if name == "cam_head" else robodojo_rig.WRIST_CAMERA
 
 
-def zero_images(depth=False):
+def zero_images(depth=False, *, realtime=False):
     """Observation images of the spec shapes (sim.no_render)."""
     images = {}
     for name, (rgb_key, depth_key, _) in VIEWS.items():
-        width, height = camera_spec(name)["resolution"]
+        width, height = camera_spec(name, realtime)["resolution"]
         images[rgb_key] = np.zeros((height, width, 3), dtype=np.uint8)
         if depth:
             images[depth_key] = np.zeros((height, width), dtype=np.float32)
@@ -70,12 +72,12 @@ def depth_image(camera, name):
     return np.asarray(distances, dtype=np.float32).copy()
 
 
-def observation_spaces(depth=False):
+def observation_spaces(depth=False, *, realtime=False):
     import gymnasium as gym
 
     spaces = {}
     for name, (rgb_key, depth_key, _) in VIEWS.items():
-        width, height = camera_spec(name)["resolution"]
+        width, height = camera_spec(name, realtime)["resolution"]
         spaces[rgb_key] = gym.spaces.Box(0, 255, (height, width, 3), dtype=np.uint8)
         if depth:
             spaces[depth_key] = gym.spaces.Box(0, np.inf, (height, width), dtype=np.float32)
@@ -150,6 +152,8 @@ class RigCameras:
 
     def __init__(self, backend):
         self.backend = backend
+        self.sync_settings = None
+        self.realtime = backend.config["sim"].get("teleop_realtime", False)
         self.no_render = bool(backend.config["sim"].get("no_render", False))
         self.cameras = {}
         self.frames = None
@@ -180,7 +184,7 @@ class RigCameras:
             self.cameras[name] = Camera(
                 prim_path=path,
                 name=f"robodojo_{name}",
-                resolution=tuple(camera_spec(name)["resolution"]),
+                resolution=tuple(camera_spec(name, self.realtime)["resolution"]),
             )
 
     def initialize(self, depth=None):
@@ -193,7 +197,7 @@ class RigCameras:
         if depth is None:
             depth = bool(getattr(self.backend, "serve_depth", False))
         for name, camera in self.cameras.items():
-            spec = camera_spec(name)
+            spec = camera_spec(name, self.realtime)
             camera.initialize()
             if depth:
                 camera.add_distance_to_image_plane_to_frame()
@@ -205,6 +209,13 @@ class RigCameras:
             self.intrinsics[name] = np.asarray(camera.get_intrinsics_matrix(), dtype=float).tolist()
             self.rendered_intrinsics[name] = robodojo_rig.intrinsics(spec).tolist()
         apply_renderer()
+        if self.realtime:
+            import carb
+
+            settings = carb.settings.get_settings()
+            for feature in ("reflections", "indirectDiffuse", "ambientOcclusion"):
+                settings.set(f"/rtx/{feature}/enabled", False)
+            settings.set("/rtx/post/aa/op", 0)
 
     def warm_up(self):
         """Render until every policy camera has a nonblank frame (RTX startup)."""
@@ -227,9 +238,15 @@ class RigCameras:
         rendered at this instant. Observations render only when a policy reads them
         (roboclock.envs.observation), so this runs once per model query."""
         if self.no_render:
-            return zero_images(depth)
+            return zero_images(depth, realtime=self.realtime)
         if self.frames is None or not math.isclose(time, self.frame_time, abs_tol=1e-9):
-            self.backend.capture_camera(1)
+            if self.realtime:
+                import omni.physx
+
+                omni.physx.get_physx_interface().update_transformations(False, True)
+                self.backend.world.render()
+            else:
+                self.backend.capture_camera(1)
             self.frames = self.grab(depth)
             self.frame_time = time
         elif depth and "depth" not in self.frames:
@@ -318,6 +335,8 @@ class RigCameras:
     def metadata(self):
         return {
             "robodojo_rig": robodojo_rig.describe(),
+            "camera_profile": "teleop_realtime" if self.realtime else "benchmark",
+            "camera_resolutions": {k: camera_spec(k, self.realtime)["resolution"] for k in VIEWS},
             "rig_check": self.rig_check,
             "renderer": self.renderer,
             "camera_intrinsics": self.intrinsics,
@@ -327,7 +346,19 @@ class RigCameras:
             "no_render": self.no_render,
         }
 
+    def start_stream(self):
+        # Keep PhysX authoritative between camera samples. The settled mount checks
+        # run before this change, and read() flushes poses to USD before each render.
+        if self.realtime and not self.no_render:
+            context = self.backend.world.get_physics_context()
+            self.sync_settings = context.get_physx_update_transformations_settings()
+            context.set_physx_update_transformations_settings(False, False)
+
     def close(self):
+        if self.sync_settings is not None:
+            context = self.backend.world.get_physics_context()
+            context.set_physx_update_transformations_settings(*self.sync_settings)
+            self.sync_settings = None
         for camera in self.cameras.values():
             camera.destroy()
         self.cameras = {}

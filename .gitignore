@@ -12,6 +12,7 @@ dist/
 
 # Run outputs
 results/
+/web_result/
 /plan.json
 /data/
 

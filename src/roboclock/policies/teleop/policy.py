@@ -17,9 +17,21 @@ reports zero inference latency and paces the simulation itself:
 - frozen: the episode starts frozen and P freezes it at any time; while frozen no simulation
   time passes, and "." advances it by STEP_SECONDS.
 
-Run with ``roboclock eval ... --policy roboclock.policies.teleop:make``.
+Primitives. The page also has a button per manipulation primitive of
+roboclock.policies.vision_llm_primitives (move, grasp, place, press, push, pull, turn, home,
+wait, ...). A click sends ``{"command": "primitive", "name": ..., "args": {...}}``; the call is
+checked like a model's tool call and played out by the same closed-loop skills, one control
+step per `act`, while the keys are ignored. A pixel target is a click on the head image
+(0..1000 in both axes) and is lifted to a world point through the head depth of the frame the
+page was showing, so pixel targets need ``--depth``. "stop" abandons the running primitive and
+the arms hold where they are. The call, its result and its start and end on the task clock go
+to the page and to the TELEOP_LOG.
+
+Run with ``roboclock eval ... --policy roboclock.policies.teleop:make`` (add ``--depth`` for
+pixel targets).
 """
 
+import copy
 import json
 import math
 import os
@@ -29,11 +41,18 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from roboclock.envs import robodojo_rig
 from roboclock.envs.lab.robot import ARM_DOF, DOF, JOINT_HIGH, JOINT_LOW
-from roboclock.envs.rates import CONTROL_DT
+from roboclock.envs.rates import CONTROL_DT, CONTROL_HZ
 from roboclock.evaluation.evaluator import RestartEpisode
+from roboclock.policies.teleop.picker import SwitchTask
 from roboclock.policies.teleop.server import get_server
-from roboclock.policies.x5_kinematics import X5Kinematics
+from roboclock.policies.vision_llm import USD_TO_OPTICAL, rig_camera
+from roboclock.policies.vision_llm_primitives.geometry import arm_capsules, capsules_gap
+from roboclock.policies.vision_llm_primitives.settings import OPEN_WIDTH, opening_range
+from roboclock.policies.vision_llm_primitives.skills import Failed, Skills
+from roboclock.policies.vision_llm_primitives.tools import SPEC, check_call, describe
+from roboclock.policies.x5_kinematics import X5Kinematics, pose_matrix
 
 SIDES = ("left", "right")
 FINGER_OPEN = float(JOINT_HIGH[ARM_DOF])  # m per finger, jaws fully open
@@ -57,6 +76,10 @@ ANGULAR = {
     "KeyJ": (-1, 0, 0), "KeyL": (1, 0, 0),  # roll about the operator's forward axis
 }
 FINE = ("ShiftLeft", "ShiftRight")
+# The primitives a button can run: every tool of the primitives agent but `together`, which
+# pairs two calls of one model turn.
+PRIMITIVES = tuple(name for name in SPEC if name != "together")
+HISTORY = 8  # finished primitives the page lists
 
 _EPISODES = 0  # episodes this process has teleoperated (the evaluator makes a policy per episode)
 
@@ -66,9 +89,10 @@ def env_float(name, default):
 
 
 class TeleopPolicy:
-    def __init__(self):
+    def __init__(self, *, realtime=False):
         self.server = get_server(int(os.environ.get("TELEOP_PORT", "8765")))
-        self.fps = env_float("TELEOP_FPS", 10.0)
+        self.realtime = realtime
+        self.fps = env_float("TELEOP_FPS", 5.0 if realtime else 10.0)
         self.speed = env_float("TELEOP_SPEED", 1.0)
         self.linear_speed = env_float("TELEOP_LINEAR", 0.12)  # m/s, tool point
         self.angular_speed = env_float("TELEOP_ANGULAR", 0.8)  # rad/s
@@ -80,6 +104,8 @@ class TeleopPolicy:
             raise ValueError("TELEOP_SPEED must be in (0, 1] and TELEOP_FPS > 0")
         self.kinematics = X5Kinematics()
         self.finger_min, self.finger_max = 0.0, FINGER_OPEN
+        self.open_width = OPEN_WIDTH  # m the jaws open at most, for the primitives
+        self.sam3_url = os.environ.get("VISION_LLM_SAM3_URL")  # optional, as for the primitives agent
         # Operator inputs are not a model: nothing is charged, the policy paces the clock itself.
         self.last_inference_latency = 0.0
         self.queried = True
@@ -89,6 +115,9 @@ class TeleopPolicy:
         high = np.asarray(action_space.high, dtype=float)
         self.finger_min = min(0.0, float(low[ARM_DOF]))  # closes as far as the object allows
         self.finger_max = float(high[ARM_DOF])
+        spaces = getattr(observation_space, "spaces", None) or {}
+        width = float(np.min(spaces["gripper_width"].high)) if "gripper_width" in spaces else None
+        self.open_width = opening_range(2 * self.finger_max, width)
 
     # ------------------------------------------------------------------ episode
     def reset(self, observation):
@@ -117,6 +146,15 @@ class TeleopPolicy:
         self.gripper_goal = list(self.fingers)
         self.homing = [False, False]
         self.selected = (0,)
+        camera = rig_camera(self.arms[0].base, self.arms[1].base)
+        self.skills = Skills(
+            self.arms, camera, joints, float(CONTROL_HZ), self.finger_min, self.sam3_url, self.open_width / 2
+        )
+        self.game = {}  # arm index -> (log entry, independent motion generator, fresh)
+        self.active = None  # the running primitive: (entry for the page, its skill generator, not yet stepped)
+        self.view = None  # the head view the page was last sent: what a clicked pixel refers to
+        self.observation = observation
+        self.primitives, self.history = 0, []
         self.instruction = str(observation["instruction"])
         self.started = False
         self.frozen = True
@@ -135,13 +173,15 @@ class TeleopPolicy:
         self.server.publish_status(
             episode=self.episode, instruction=self.instruction, sim_time=self._now(observation),
             state="waiting", speed=self.speed, selected=self._selected_name(), achieved=None,
-            gripper=self._gripper_names(),
+            gripper=self._gripper_names(), primitive=None, history=[], moving=[],
+            depth="depth" in observation, realtime=self.realtime, camera_fps=self.fps,
         )
         print(f"[teleop] episode {self.episode} ready; press Enter in the browser to start", flush=True)
 
     # ------------------------------------------------------------------ control
     def act(self, observation):
         now = self._now(observation)
+        self.observation = observation
         self._commands(now)
         if self.frozen and not self._stepping(now):
             self._publish(observation, now, force=True)
@@ -149,10 +189,16 @@ class TeleopPolicy:
         dt = CONTROL_DT if self.last_time is None else min(max(now - self.last_time, 0.0), 0.1)
         self.last_time = now
         keys = self.server.held_keys()
-        self._move(keys, dt)
-        self._grippers(dt)
-        action = self._action()
-        if self.log is not None:
+        if self.active is not None:
+            action = self._advance(observation, now)  # a primitive has the arms: keys are ignored
+        else:
+            if self.game:
+                self._advance_game(observation, now)
+            else:
+                self._move(keys, dt)
+            self._grippers(dt)
+            action = self._action()
+        if self.log is not None or self.server.recording is not None:
             self._write(
                 t=round(now, 4), keys=sorted(keys), action=np.round(action, 5).tolist(),
                 ee_pose=np.round(np.asarray(observation["ee_pose"], dtype=float), 5).tolist(),
@@ -203,10 +249,181 @@ class TeleopPolicy:
             out[DOF * i + ARM_DOF : DOF * (i + 1)] = min(max(self.fingers[i], self.finger_min), self.finger_max)
         return out
 
+    # ------------------------------------------------------------------ primitives
+    def _game_status(self):
+        self.server.publish_status(moving=[SIDES[i] for i in self.game])
+
+    def _start_game(self, message, now):
+        """Validate the whole submission before starting either side on this tick."""
+        moves = message.get("moves")
+        pending = {}
+        try:
+            if self.active or not isinstance(moves, dict) or not 1 <= len(moves) <= 2:
+                raise ValueError("Finish the current action and submit one move per arm.")
+            for side, move in moves.items():
+                i = SIDES.index(side)
+                if i in self.game or not isinstance(move, dict):
+                    raise ValueError(f"{side} arm is busy or the move is invalid")
+                name, args = move.get("name"), move.get("args", {})
+                if name in ("open", "close"):
+                    pending[i] = (name, {"arm": side})
+                    continue
+                allowed = {"move": {"to", "height"}, "move_by": {"by"}, "turn": {"angle", "hinge"}}
+                if name not in allowed or not isinstance(args, dict) or set(args) != allowed[name]:
+                    raise ValueError("Expected a Game move, step or rotation.")
+                if name == "move":
+                    args = {**args, "approach": "keep"}
+                if name == "turn" and (not isinstance(args["hinge"], dict) or set(args["hinge"]) != {"axis"}):
+                    raise ValueError("Game rotates about the tool point.")
+                pending[i] = (name, check_call(name, {**args, "arm": side}, self.open_width))
+        except (ValueError, TypeError) as error:
+            self.primitives += 1
+            return self._record({"id": self.primitives, "call": "Game", "start": now}, "refused", str(error), now)
+
+        self.homing = [False, False]
+        for i, (name, args) in pending.items():
+            self.primitives += 1
+            entry = {"id": self.primitives, "call": describe(name, args), "start": round(now, 3)}
+            if self.log is not None or self.server.recording is not None:
+                self._write(t=round(now, 4), primitive=entry["id"], event="primitive_start", call=entry["call"],
+                            received=message.get("received"))
+            if name in ("open", "close"):
+                self.gripper_goal[i] = self.finger_max if name == "open" else self.finger_min
+                self._record(entry, "done", f"{SIDES[i]} gripper set to {name}", now)
+                continue
+            # Like Skills.run_pair, share joint arrays but keep each call's clock and arguments separate.
+            skill = copy.copy(self.skills)
+            skill.command[i] = self.command[i].copy()
+            skill.fingers[i] = self.fingers[i]
+            if name == "move":
+                skill.view = self.view
+                if skill.view is None:
+                    skill.look(self.observation)
+            motion = skill.run({"name": name, "args": args}, self.observation)
+            self.game[i] = (entry, motion, True)
+            self.server.publish_status(primitive={**entry, "state": "queued" if self.frozen else "running"})
+        self._game_status()
+
+    def _finish_game(self, i, now, state="stopped", result="Stopped by operator"):
+        entry, motion, _ = self.game.pop(i)
+        motion.close()
+        self.skills.waiting[i] = False
+        self._record(entry, state, result, now)
+        self._game_status()
+
+    def _advance_game(self, observation, now):
+        finished = {}
+        for i, (entry, motion, fresh) in self.game.items():
+            try:
+                motion.send(None if fresh else observation)
+                if fresh:
+                    self.game[i] = (entry, motion, False)
+                    self.server.publish_status(primitive={**entry, "state": "running"})
+            except StopIteration as done:
+                finished[i] = ("done", done.value or "done")
+            except Failed as error:
+                finished[i] = ("failed", str(error))
+
+        # Each trajectory was checked against a stationary peer. Check the combined
+        # next joint targets too, including when one arm has already finished.
+        def gap(commands):
+            return capsules_gap(*(arm_capsules(arm, joints) for arm, joints in zip(self.arms, commands)))
+
+        proposed = [self.skills.command[i] if i in self.game else self.command[i] for i in range(2)]
+        distance = gap(proposed)
+        if distance < self.skills.settings["arm_clearance"] and distance < gap(self.command) - 1e-8:
+            for i in list(self.game):
+                self._finish_game(i, now, "stopped", "Stopped to preserve clearance between arms.")
+            return
+        for i in self.game:
+            self.command[i] = proposed[i].copy()
+            self.targets[i] = self.arms[i].tool_pose(self.command[i])
+        for i, result in finished.items():
+            self._finish_game(i, now, *result)
+
+    def _start_primitive(self, message, now):
+        """Check one primitive call from the page and hand the arms to its skill."""
+        name = message.get("name")
+        raw = message.get("args")
+        raw = dict(raw) if isinstance(raw, dict) else {}
+        self.primitives += 1
+        entry = {"id": self.primitives, "call": f"{name}(...)", "start": round(now, 3)}
+        if self.active is not None:
+            return self._record(entry, "refused", f"{self.active[0]['call']} is still running; stop it first", now)
+        if self.game:
+            return self._record(entry, "refused", "Stop Game motion first.", now)
+        if name not in PRIMITIVES:
+            return self._record(entry, "refused", f"unknown primitive {name!r}; the primitives are {list(PRIMITIVES)}", now)
+        if "arm" in SPEC[name][0] and "arm" not in raw:
+            if len(self.selected) != 1:
+                return self._record(entry, "refused", f"{name} moves one arm: select left or right", now)
+            raw = {"arm": SIDES[self.selected[0]], **raw}
+        try:
+            args = check_call(name, raw, self.open_width)
+        except (ValueError, TypeError) as problem:
+            return self._record(entry, "refused", str(problem), now)
+        entry["call"] = describe(name, args)
+        for i in range(2):  # the skills take over from where the keys left the arms
+            self.skills.command[i] = self.command[i].copy()
+            self.skills.fingers[i] = self.fingers[i]
+        self.skills.waiting = [False, False]
+        self.homing = [False, False]
+        if self.view is not None:
+            self.skills.view = self.view
+        else:
+            self.skills.look(self.observation)
+        call = {"name": name, "args": args}
+        self.active = (entry, self.skills.run(call, self.observation), True)
+        self.server.publish_status(primitive={**entry, "state": "queued" if self.frozen else "running"})
+        if self.log is not None or self.server.recording is not None:
+            self._write(t=round(now, 4), primitive=entry["id"], event="primitive_start", call=entry["call"],
+                        received=message.get("received"))
+
+    def _advance(self, observation, now):
+        """One control step of the running primitive; returns the joint targets to send."""
+        entry, skill, fresh = self.active
+        try:
+            skill.send(None if fresh else observation)
+            if fresh:
+                self.active = (entry, skill, False)
+                self.server.publish_status(primitive={**entry, "state": "running"})
+        except StopIteration as done:
+            self._end_primitive("done", done.value or "done", now)
+        except Failed as error:
+            self._end_primitive("failed", str(error), now)
+        return self.skills.action()
+
+    def _end_primitive(self, state, text, now):
+        """Give the arms back to the keys, holding where the skill left them."""
+        entry = self.active[0]
+        self.active = None
+        self.skills.waiting = [False, False]
+        for i in range(2):
+            self.command[i] = self.skills.command[i].copy()
+            self.targets[i] = self.arms[i].tool_pose(self.command[i])
+            self.fingers[i] = float(self.skills.fingers[i])
+            self.gripper_goal[i] = self.fingers[i]
+        self._record(entry, state, text, now)
+
+    def _record(self, entry, state, text, now):
+        entry = {**entry, "state": state, "result": text, "end": round(now, 3)}
+        self.history = [*self.history, entry][-HISTORY:]
+        self.server.publish_status(primitive=entry, history=self.history, gripper=self._gripper_names())
+        if self.log is not None or self.server.recording is not None:
+            self._write(t=round(now, 4), primitive=entry["id"], event="primitive_" + state, call=entry["call"], result=text)
+
     # ------------------------------------------------------------------ operator commands
     def _commands(self, now):
         for message in self.server.pop_commands():
             command, value = message.get("command"), message.get("value")
+            if command == "_switch" and not self.started:
+                for i in list(self.game):
+                    self._finish_game(i, now)
+                if self.active:
+                    self.active[1].close()
+                if self.log is not None:
+                    self.log.close()
+                raise SwitchTask()
             if command == "start":
                 self.started, self.frozen = True, False
                 self.pace = None
@@ -215,6 +432,10 @@ class TeleopPolicy:
                 self.pace = None
             elif command == "step" and self.started and self.frozen:
                 self.step_until = now + STEP_SECONDS
+            elif command == "camera_fps" and self.realtime:
+                if type(value) in (float, int) and value in (1, 2, 5, 10):
+                    self.fps = float(value)
+                    self.server.publish_status(camera_fps=self.fps)
             elif command == "speed":
                 faster = value == "up"
                 index = min(range(len(SPEEDS)), key=lambda k: abs(SPEEDS[k] - self.speed))
@@ -223,23 +444,43 @@ class TeleopPolicy:
             elif command == "arm" and value in ("left", "right", "both"):
                 self.selected = (0, 1) if value == "both" else (SIDES.index(value),)
             elif command == "gripper":
-                for i in self.selected:
+                for i in self.selected:  # "open" / "close", or a toggle (the Space key)
                     closing = self.gripper_goal[i] > (self.finger_min + self.finger_max) / 2
+                    if value in ("open", "close"):
+                        closing = value == "close"
                     self.gripper_goal[i] = self.finger_min if closing else self.finger_max
+            elif command == "game":
+                self._start_game(message, now)
+                continue
+            elif command == "primitive":
+                self._start_primitive(message, now)
+                continue  # logged with its call
+            elif command == "stop":
+                for i in list(self.game):
+                    if value is None or value == SIDES[i]:
+                        self._finish_game(i, now)
+                for i in range(2):
+                    if value is None or value == SIDES[i]:
+                        self.gripper_goal[i] = self.fingers[i]
+                        self.homing[i] = False
+                if self.active is not None:
+                    self.active[1].close()
+                    self._end_primitive("stopped", "stopped by the operator; the arms hold where they are", now)
             elif command == "restart" and self.started:
-                if self.log is not None:
+                if self.log is not None or self.server.recording is not None:
                     self._write(t=round(now, 4), command=command, value=value)
                     self._write(event="restarted")
-                    self.log.close()
-                    self.log = None
-                self.server.publish_status(state="restarting", result=None)
+                    if self.log is not None:
+                        self.log.close()
+                        self.log = None
+                self.server.publish_status(state="restarting", sim_time=round(now, 4), result=None)
                 raise RestartEpisode()
             elif command == "home":
                 for i in self.selected:
                     self.homing[i] = True
             else:
                 continue
-            if self.log is not None:
+            if self.log is not None or self.server.recording is not None:
                 self._write(t=round(now, 4), command=command, value=value)
         self.server.publish_status(speed=self.speed, selected=self._selected_name(), gripper=self._gripper_names())
 
@@ -273,7 +514,28 @@ class TeleopPolicy:
             key for key in observation.keys() if key.endswith("rgb")
         ]
         images = {self._camera_name(key): observation[key] for key in keys if key.endswith("rgb")}
-        self.server.publish_frames(images)
+        # A pixel the operator clicks is a pixel of this frame: keep it, with its depth.
+        self.view = {key: np.array(observation[key]) for key in ("rgb", "depth") if key in observation}
+        pose = np.asarray(observation["ee_pose"], dtype=float)
+        views = {}
+        if "depth" in self.view:
+            views["head"] = (self.view["depth"], self.skills.camera)
+        for i, side in enumerate(SIDES):
+            name = side + "_wrist"
+            if name + "_depth" not in observation or name not in images:
+                continue
+            measured = pose[7 * i : 7 * (i + 1)]
+            tool = pose_matrix(measured[:3], measured[3:])
+            # Undo the tool offset to get link6, then apply the calibrated wrist mount.
+            optical = tool @ np.linalg.inv(self.arms[i].tool) @ robodojo_rig.wrist_camera_in_link6()
+            optical[:3, :3] = optical[:3, :3] @ USD_TO_OPTICAL
+            model = robodojo_rig.WRIST_CAMERA
+            camera = dict(pose=optical, intrinsics=robodojo_rig.intrinsics(model), resolution=model["resolution"])
+            views[name] = (np.array(observation[name + "_depth"]), camera)
+        self.server.publish_frames(images, views)
+        self.server.publish_status(
+            tool={side: np.round(pose[7 * i : 7 * i + 3], 3).tolist() for i, side in enumerate(SIDES)}
+        )
         if self.ratio_mark is not None and wall > self.ratio_mark[0]:
             ratio = (now - self.ratio_mark[1]) / (wall - self.ratio_mark[0])
             self.ratio = ratio if self.ratio is None else 0.7 * self.ratio + 0.3 * ratio
@@ -307,6 +569,11 @@ class TeleopPolicy:
                         "joint_success", "termination_reason", "score")
             if key in row
         }
+        for i in list(self.game):
+            self._finish_game(i, self.last_time or 0.0, result="Episode ended")
+        if self.active is not None:  # the episode ended under a running primitive
+            self.active[1].close()
+            self._end_primitive("stopped", "the episode ended while it ran", self.last_time or 0.0)
         self.server.publish_status(state="finished", result=result)
         print(f"[teleop] episode {self.episode} finished; restart or continue in the browser", flush=True)
         # Wait for the operator: "restart" runs the same episode again (this row goes to
@@ -341,8 +608,14 @@ class TeleopPolicy:
         return {side: ("open" if self.gripper_goal[i] > middle else "closed") for i, side in enumerate(SIDES)}
 
     def _write(self, **row):
-        self.log.write(json.dumps(row) + "\n")
-        self.log.flush()
+        self.server.record_action(**row)
+        if self.log is not None:
+            self.log.write(json.dumps(row) + "\n")
+            self.log.flush()
+
+
+def make_realtime():
+    return TeleopPolicy(realtime=True)
 
 
 def make():

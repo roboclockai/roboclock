@@ -213,6 +213,101 @@ the keyboard from a web page (`TELEOP_PORT`, default page at `http://<host>:<por
 ordinary policy, so episodes are scored like any other; run it with `--inference-latency zero`.
 The page lists the keys.
 
+**Game** opens with both arms side by side. Each panel controls its own arm independently.
+While one moves, you can start the other. For a shared start, enable **Pair**, choose one
+action in each panel, then press **Run both**. A new choice replaces that side's pending action.
+For two different targets, click the first pixel and **Move here** in one panel, then repeat
+for the other arm. Each panel remembers the pixel and height at the time you stage the action.
+If the episode is waiting, press **Start** to begin. **Stop** cancels one side and **Stop both**
+cancels both. Turn **Pair** off to resume immediate controls. The keyboard still follows the
+arm selected with 1, 2 or 3 and keyboard motion pauses during Game moves.
+
+Use X, Y or Z to move by the chosen step
+along a world axis. Click the head or either wrist image to mark a pixel, set **Above** and press **Move here**
+on either arm to position the tool with its current orientation. The three views stay fixed.
+The target uses depth and camera pose from the clicked frame. It stays at that world position
+even if the wrist or object moves. Click again to update it. For a relative rotation, pick Roll (X),
+Pitch (Y) or Yaw (Z), drag the dial or select a signed preset, then press **Rotate**.
+Arrow keys adjust the focused dial by one degree. Rotation uses the current tool point
+and leaves the gripper unchanged even when a pixel is marked. Use **Open** and **Close**
+to operate the fingers. **Stop** interrupts an active move. These controls reuse the motion
+controller and its logged calls. Switching modes changes the controls on screen.
+
+**Primitive** has a button for each manipulation primitive of `vision_llm_primitives` (move,
+grasp, place, press, push, pull, turn, move by, home, wait, stop), so a person or a GUI agent
+can act through primitives instead of keys: click any camera image to set the target point, pick
+the arm and the options, and click the primitive. The call runs through the same checks and
+closed-loop skills as a model's tool call, and its result is shown on the page and written to
+`TELEOP_LOG`. Pixel targets need `--depth`:
+
+```bash
+TELEOP_PORT=8765 roboclock eval --env lab --policy roboclock.policies.teleop:make \
+  --task A1 --difficulty easy --seeds 1 --inference-latency zero --depth
+```
+
+### Interactive task picker
+
+Start one persistent browser session from the project root in an Isaac Sim environment.
+
+```bash
+TELEOP_PORT=8766 ROBOCLOCK_CPU_THREADS=8 python -m roboclock.policies.teleop \
+  --domain lab --task A1 --difficulty easy --seed 0
+```
+
+Use **Change task** above the instruction before starting or after finishing an attempt.
+Select the domain, task, difficulty and seed, then select **Load task**. The same tab
+remains connected while the scene loads. If loading fails, select another task or retry.
+During an attempt, **Give up** ends the attempt and resets it before another task can load.
+
+**Hint image** opens the reference for the current task. The selector previews the
+proposed task separately. Images are local copies of the 60 thumbnails from the
+[RoboClock task gallery](https://roboclockai.github.io/tasks.html), keyed by domain
+and task ID. They may show a different seed or difficulty. The simulation continues
+while a hint is open. Follow the live instruction for quantities and timing.
+
+The picker uses depth for all three cameras and the lightweight preview in all five domains.
+Switching domains automatically applies the same preview profile. Household writes poses to USD so that the next
+domain can verify its camera mounts. Interactive evaluations go under `results/teleop/`.
+Fixed `roboclock eval` plans keep their original task order and hide the picker.
+
+### Automatic browser recording
+
+When the header shows **Auto REC**, click **Start** or press Enter to record this
+attempt. The initiating tab renders the dashboard to WebM, including the three
+cameras, controls, target and feedback. Keep the tab in the foreground until **Saved**
+appears. No audio, other tabs, desktop or browser dialogs are captured. Browser
+support for canvas capture and WebM/VP8 MediaRecorder is required.
+
+Each start creates a unique subdirectory in `web_result/` relative to the server
+working directory. Set `TELEOP_WEB_RESULT` to change the root. The directory contains
+`page.webm`, `actions.jsonl` (commands, click positions, key states, joint targets,
+tool poses and primitive results) and `result.json` (outcome and available scores).
+**Give up** saves the attempt as `gave_up`. A new recording starts only on the next
+**Start**. A disconnected tab can leave a `page.partial.webm` file. Refreshing during
+an attempt interrupts video recording. The server keeps logging the simulation.
+Videos are limited to 1 GiB per attempt. Raw API clients do not initiate page capture.
+
+### Interactive preview for all domains
+
+For a lighter preview, add `--teleop-realtime` to the teleop command for any built-in domain.
+
+```bash
+ROBOCLOCK_CPU_THREADS=8 TELEOP_PORT=8766 roboclock eval --env lab \
+  --policy roboclock.policies.teleop:make --teleop-realtime --task A1 \
+  --difficulty easy --seeds 1 --inference-latency zero --depth
+```
+
+The preview preserves each task’s physics and control rates. It renders the head at 640×480
+and each wrist at 320×240. With `--depth`, each camera produces depth at its own resolution. PhysX writes
+poses to USD before each camera sample instead of on every tick. Reflections, indirect
+diffuse lighting, ambient occlusion and anti-aliasing are disabled. These changes affect
+observations, so keep preview results separate from benchmark runs.
+
+The header shows achieved simulation speed. At 1× the camera target defaults to 5 fps.
+Use the Camera menu to select 1, 2, 5 or 10 fps while running, or set the initial rate
+with `TELEOP_FPS`. Lower the camera rate if the clock falls behind. Actual speed depends
+on the task and machine load. Omit the preview flag for the original camera and timing defaults.
+
 ## Robot rig
 
 Every task uses the same rig, which follows [RoboDojo](https://github.com/RoboDojo-Benchmark/RoboDojo):

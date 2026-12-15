@@ -43,21 +43,23 @@ AA_NAMES = {0: "Off", 1: "TAA", 2: "FXAA", 3: "DLSS", 4: "DLAA"}
 LINK6_TOLERANCE = (1e-3, 0.1)  # m, deg (the spec's wrist tolerance)
 
 
-def image_shape(view):
+def image_shape(view, realtime=False):
+    if realtime and view != "head":
+        return 240, 320
     width, height = (RD.HEAD_CAMERA if view == "head" else RD.WRIST_CAMERA)["resolution"]
     return height, width
 
 
-def blank_observations(depth=False):
+def blank_observations(depth=False, *, realtime=False):
     """Zero images of the rendered shapes, for ``sim.no_render`` runs."""
-    obs = {RGB_KEYS[v]: np.zeros((*image_shape(v), 3), np.uint8) for v in VIEWS}
+    obs = {RGB_KEYS[v]: np.zeros((*image_shape(v, realtime), 3), np.uint8) for v in VIEWS}
     if depth:
-        obs.update({DEPTH_KEYS[v]: np.zeros(image_shape(v), np.float32) for v in VIEWS})
+        obs.update({DEPTH_KEYS[v]: np.zeros(image_shape(v, realtime), np.float32) for v in VIEWS})
     return obs
 
 
 # ------------------------------------------------------------------------------ renderer
-def apply_renderer():
+def apply_renderer(*, realtime=False):
     """RTX Real-Time + DLAA (Isaac Lab's call) + the quality preset; then force RENDER_MODE."""
     import carb
     import omni.replicator.core as rep
@@ -68,6 +70,10 @@ def apply_renderer():
     settings.set("/rtx/rendermode", RD.RENDER_MODE)
     for key, value in RD.RENDER_SETTINGS.items():
         settings.set(key, value)
+    if realtime:
+        for feature in ("reflections", "indirectDiffuse", "ambientOcclusion"):
+            settings.set(f"/rtx/{feature}/enabled", False)
+        settings.set("/rtx/post/aa/op", 0)
     return renderer_readback()
 
 
@@ -116,17 +122,17 @@ def add_wrist_cameras(stage, arms_root):
     return paths
 
 
-def make_cameras(wrist_paths, depth=False):
+def make_cameras(wrist_paths, depth=False, *, realtime=False):
     """isaacsim Camera objects (before world.reset): view -> Camera."""
     from isaacsim.sensors.camera import Camera
 
     cams = {"head": Camera(HEAD_PATH, name="cam_head", resolution=tuple(RD.HEAD_CAMERA["resolution"]))}
     for side, path in wrist_paths.items():
-        cams[side] = Camera(path, name=VIEWS[side], resolution=tuple(RD.WRIST_CAMERA["resolution"]))
+        cams[side] = Camera(path, name=VIEWS[side], resolution=image_shape(side, realtime)[::-1])
     return cams
 
 
-def configure_cameras(cams, depth=False):
+def configure_cameras(cams, depth=False, *, realtime=False):
     """After world.reset: initialize and apply RoboDojo's intrinsics calls; returns reported intrinsics."""
     for view, cam in cams.items():
         spec = RD.HEAD_CAMERA if view == "head" else RD.WRIST_CAMERA
@@ -164,11 +170,12 @@ def intrinsics_report(cams):
     return out
 
 
-def rendered_intrinsics_report(views=VIEWS):
+def rendered_intrinsics_report(views=VIEWS, *, realtime=False):
     """The square-pixel matrices RTX renders (fy = fx, principal point at the centre), per view."""
     out = {"renderer_pixel_model": RENDERED_PIXEL_MODEL, "note": INTRINSICS_NOTE}
     for view in views:
         spec = RD.HEAD_CAMERA if view == "head" else RD.WRIST_CAMERA
+        spec = {**spec, "resolution": image_shape(view, realtime)[::-1]}
         out[VIEWS[view]] = {
             "resolution": list(spec["resolution"]),
             "intrinsics_matrix": np.round(RD.intrinsics(spec), 4).tolist(),

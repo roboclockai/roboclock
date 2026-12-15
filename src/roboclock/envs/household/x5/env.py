@@ -63,6 +63,7 @@ class HouseholdX5Env(BenchmarkEnv):
         depth=False,
         oracle=False,
         start_pose=None,
+        teleop_realtime=False,
     ):
         from roboclock.envs.start_pose import set_start_pose
         from roboclock.simulators.isaac.runtime import IsaacRuntime
@@ -72,6 +73,8 @@ class HouseholdX5Env(BenchmarkEnv):
                 "The Dual-X5 household scenes take no asset catalog; assets are in assets/x5"
             )
         self.config = env_config(load_config(config_path, environment=self.environment_id))
+        if teleop_realtime:
+            self.config["sim"].update(teleop_realtime=True, physics_to_usd=True)
         set_start_pose(self.config, start_pose)
         self.runtime = runtime or IsaacRuntime(
             headless=headless, renderer=self.config["visuals"]["renderer"]
@@ -92,7 +95,7 @@ class HouseholdX5Env(BenchmarkEnv):
             raise ValueError("depth needs rendered observations; sim.no_render is set")
         spaces = {
             **{
-                key: gym.spaces.Box(0, 255, (*image_shape(view), 3), dtype=np.uint8)
+                key: gym.spaces.Box(0, 255, (*image_shape(view, teleop_realtime), 3), dtype=np.uint8)
                 for view, key in RGB_KEYS.items()
             },
             "joint_positions": gym.spaces.Box(-np.inf, np.inf, (16,), dtype=np.float32),
@@ -103,7 +106,7 @@ class HouseholdX5Env(BenchmarkEnv):
         }
         if depth:
             for view, key in DEPTH_KEYS.items():
-                spaces[key] = gym.spaces.Box(0, np.inf, image_shape(view), dtype=np.float32)
+                spaces[key] = gym.spaces.Box(0, np.inf, image_shape(view, teleop_realtime), dtype=np.float32)
         self.observation_space = gym.spaces.Dict(spaces)
 
     # -------------------------------------------------------------------- scenes
@@ -268,7 +271,10 @@ class HouseholdX5Env(BenchmarkEnv):
             "renderer": self.x5.renderer,  # read back from carb settings; None under sim.no_render
             "camera_intrinsics": self.x5.intrinsics,  # as get_intrinsics_matrix() reports them
             # what RTX renders (square pixels); use this one for projection and depth unprojection
-            "camera_intrinsics_rendered": None if self.x5.intrinsics is None else rendered_intrinsics_report(),
+            "camera_intrinsics_rendered": (
+                None if self.x5.intrinsics is None else
+                rendered_intrinsics_report(realtime=self.config["sim"].get("teleop_realtime", False))
+            ),
             "observation_cameras": {key: RD.OBSERVATION_KEYS[key] for key in RD.OBSERVATION_KEYS},
             "settle_seconds": self.x5.settle_ticks * self.x5.dt,
             "camera": self.x5.camera_path,

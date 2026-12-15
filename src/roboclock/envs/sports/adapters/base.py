@@ -10,6 +10,7 @@ them to and from the shared 16-dim layout (``roboclock.envs.sports.joints``).
 
 import numpy as np
 
+from roboclock.simulators.isaac.preview import Preview
 from roboclock.envs import rates, robodojo_rig
 from roboclock.envs.sports.joints import SIDES, JointMap
 
@@ -68,6 +69,7 @@ class Adapter:
         self.spec = task.spec
         self.c = task.native_config
         self.settings = settings
+        self.preview = Preview(False)
         # sim.no_render: physics and oracle only; no cameras and no render call.
         self.no_render = bool(settings["sim"].get("no_render", False))
         self.cams = None
@@ -144,7 +146,8 @@ class Adapter:
             self.renderer = None
         else:
             self.renderer = rig_cameras.apply_renderer()
-            self.cams = rig_cameras.ensure(self.backend)
+            self.cams = (rig_cameras.ensure(self.backend, realtime=True) if self.preview.enabled
+                         else rig_cameras.ensure(self.backend))
             self.rig_check = self.cams.measured
             # The task's third-person presentation camera is not observed: stop rendering it.
             presentation = getattr(self.backend, "camera", None)
@@ -207,15 +210,20 @@ class Adapter:
 
         if self.no_render:
             # Physics-only iteration: shape-valid zero images, nothing rendered.
-            return rig_cameras.blank_images(depth)
+            return rig_cameras.blank_images(depth, self.preview.enabled)
         if not self.render_due():
             return {key: value.copy() for key, value in self._images.items()}
         observation = self.settings["observation"]
         self.before_capture()
         before = float(self.world.current_time)
-        for _ in range(int(observation["render_updates"])):
-            self.world.render()
-        capture_camera(subframes=int(observation["rt_subframes"]))
+        if self.preview.enabled and self._images is not None:
+            self.preview.render()
+        else:
+            for _ in range(int(observation["render_updates"])):
+                self.world.render()
+            capture_camera(subframes=int(observation["rt_subframes"]))
+            if self.preview.enabled:
+                self.preview.start(self.world)
         if abs(float(self.world.current_time) - before) > 1e-9:
             raise RuntimeError("Observation capture advanced physics time")
         self._images = self.cams.images(depth)
@@ -269,7 +277,7 @@ class Adapter:
             robodojo_rig=rig_cameras.describe(
                 self.rig_check,
                 self.cams.intrinsics() if self.cams is not None else None,
-                renderer,
+                renderer, realtime=self.preview.enabled,
             ),
             head_view=dict(
                 displays_moved=self.displays,
@@ -287,6 +295,7 @@ class Adapter:
         )
 
     def close(self):
+        self.preview.close()
         if self.backend is not None:
             self.backend.close()
             self.backend = None

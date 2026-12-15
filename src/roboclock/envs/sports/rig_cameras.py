@@ -59,27 +59,27 @@ X5A_URDF = (
 X5_CHAIN = ("joint1", "joint2", "joint3", "joint4", "joint5", "joint6")
 
 
-def observation_shapes(depth=False):
+def observation_shapes(depth=False, realtime=False):
     """Observation key -> (height, width[, 3]) of every rig camera image."""
     shapes = {}
     for view, key in spec.OBSERVATION_KEYS.items():
-        width, height = _model(view)["resolution"]
+        width, height = _model(view, realtime)["resolution"]
         shapes[key] = (height, width, 3)
         if depth:
             shapes[spec.DEPTH_KEYS[view]] = (height, width)
     return shapes
 
 
-def blank_images(depth=False):
+def blank_images(depth=False, realtime=False):
     """Zero images of the observation shapes (``sim.no_render``)."""
     return {
         key: np.zeros(shape, dtype=np.uint8 if len(shape) == 3 else np.float32)
-        for key, shape in observation_shapes(depth).items()
+        for key, shape in observation_shapes(depth, realtime).items()
     }
 
 
-def _model(view):
-    return spec.HEAD_CAMERA if view == "cam_head" else spec.WRIST_CAMERA
+def _model(view, realtime=False):
+    return spec.HEAD_CAMERA if view == "cam_head" else spec.wrist_model(realtime)
 
 
 # -- rig placement ------------------------------------------------------------------
@@ -306,10 +306,10 @@ def renderer_state():
 
 
 # -- cameras ------------------------------------------------------------------------
-def _build_camera(path, view):
+def _build_camera(path, view, realtime=False):
     from isaacsim.sensors.camera import Camera
 
-    model = _model(view)
+    model = _model(view, realtime)
     camera = Camera(path, resolution=tuple(model["resolution"]))
     camera.initialize()
     # RoboDojo's calls; apertures without the square-pixel correction.
@@ -359,7 +359,9 @@ def _hardware(stage, config):
 class RigCameras:
     """The three RoboDojo policy cameras of one backend stage."""
 
-    def __init__(self, backend, *, hardware=True):
+    def __init__(self, backend, *, hardware=True, realtime=False):
+        self.realtime = realtime
+        self.depth_views = VIEWS
         self.backend = backend
         rig, config, stage = backend.rig, backend.config, backend.stage
         self.stage = stage
@@ -367,7 +369,7 @@ class RigCameras:
             _hardware(stage, config)
         self.paths = {"cam_head": SENSOR_PATH}
         self.paths.update({view: wrist_path(rig, side) for view, side in WRIST_VIEWS.items()})
-        self.cameras = {view: _build_camera(self.paths[view], view) for view in VIEWS}
+        self.cameras = {view: _build_camera(self.paths[view], view, realtime) for view in VIEWS}
         head = head_world(config)
         self.cameras["cam_head"].set_world_pose(
             head[:3, 3], spec.quat_wxyz(head[:3, :3]), camera_axes="usd"
@@ -381,8 +383,8 @@ class RigCameras:
         self.measured = measure_and_check(rig, config)
 
     def enable_depth(self):
-        for camera in self.cameras.values():
-            camera.add_distance_to_image_plane_to_frame()
+        for view in self.depth_views:
+            self.cameras[view].add_distance_to_image_plane_to_frame()
         self.depth = True
 
     def rgb(self, view):
@@ -404,8 +406,8 @@ class RigCameras:
         """Observation key -> image of every camera (already rendered)."""
         images = {spec.OBSERVATION_KEYS[v]: self.rgb(v) for v in VIEWS}
         if depth:
-            images.update({spec.DEPTH_KEYS[v]: self.depth_image(v) for v in VIEWS})
-        for key, shape in observation_shapes(depth).items():
+            images.update({spec.DEPTH_KEYS[v]: self.depth_image(v) for v in self.depth_views})
+        for key, shape in observation_shapes(depth, self.realtime).items():
             if images[key].shape != shape:
                 raise RuntimeError(f"{key} has shape {images[key].shape}, expected {shape}")
         return images
@@ -438,23 +440,23 @@ class RigCameras:
         )
 
 
-def rendered_intrinsics():
+def rendered_intrinsics(realtime=False):
     """Square-pixel K that RTX renders, per RoboDojo view name."""
     return {
-        view: spec.intrinsics(spec.HEAD_CAMERA if view == "cam_head" else spec.WRIST_CAMERA)
+        view: spec.intrinsics(spec.HEAD_CAMERA if view == "cam_head" else spec.wrist_model(realtime))
         .round(4)
         .tolist()
         for view in spec.OBSERVATION_KEYS
     }
 
 
-def describe(rig_check, cameras=None, renderer=None):
+def describe(rig_check, cameras=None, renderer=None, realtime=False):
     """Result-JSON block: the shared spec, the measured rig check, cameras and renderer.
 
     ``cameras[view]["intrinsics_matrix"]`` is the reported K; ``camera_intrinsics_rendered``
     is the rendered one.
     """
-    rendered = None if cameras is None else {v: k for v, k in rendered_intrinsics().items() if v in cameras}
+    rendered = None if cameras is None else {v: k for v, k in rendered_intrinsics(realtime).items() if v in cameras}
     return dict(
         robodojo_rig=spec.describe(),
         rig_check=rig_check,
@@ -466,11 +468,11 @@ def describe(rig_check, cameras=None, renderer=None):
     )
 
 
-def ensure(backend):
+def ensure(backend, realtime=False):
     """Install the rig cameras once per backend stage (before the first render)."""
     cams = getattr(backend, "rig_cameras", None)
     if cams is None or cams.stage is not backend.stage:
-        cams = backend.rig_cameras = RigCameras(backend)
+        cams = backend.rig_cameras = RigCameras(backend, realtime=realtime)
     return cams
 
 

@@ -57,11 +57,13 @@ class LabEnv(BenchmarkEnv):
         depth=False,
         oracle=False,
         start_pose=None,
+        teleop_realtime=False,
     ):
         from roboclock.envs.start_pose import set_start_pose
         from roboclock.simulators.isaac.runtime import IsaacRuntime
 
         self.config = load_config(config_path, environment=self.environment_id)
+        self.config["sim"]["teleop_realtime"] = teleop_realtime
         # robot.start_pose (roboclock.envs.start_pose): "zero" starts both arms at joint 0.
         set_start_pose(self.config, start_pose)
         render_profile = (
@@ -115,7 +117,7 @@ class LabEnv(BenchmarkEnv):
             from roboclock.envs.lab.rig_cameras import observation_spaces
 
             # RoboDojo cam_head / cam_left_wrist / cam_right_wrist (640x480).
-            spaces.update(observation_spaces(depth))
+            spaces.update(observation_spaces(depth, realtime=teleop_realtime))
         self.observation_space = gym.spaces.Dict(spaces)
 
     @property

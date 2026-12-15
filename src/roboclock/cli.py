@@ -103,6 +103,8 @@ def main(argv=None):
             cmd.add_argument("--asset-catalog", type=Path)
         if name == "eval":
             cmd.add_argument("--policy", default="hold")
+            cmd.add_argument("--teleop-realtime", action="store_true",
+                             help="Interactive teleop: lighter renderer, smaller wrist images")
             cmd.add_argument(
                 "--policy-hz",
                 type=float,
@@ -145,6 +147,9 @@ def main(argv=None):
             cmd.add_argument("--images", action="store_true")
             cmd.add_argument("--rack-probes", action="store_true")
     args = parser.parse_args(argv)
+    realtime = getattr(args, "teleop_realtime", False)
+    if realtime and (args.env not in ("lab", "household", "hospital", "industry", "sports") or args.policy != "roboclock.policies.teleop:make"):
+        parser.error("--teleop-realtime requires a built-in domain and --policy roboclock.policies.teleop:make")
     try:
         if args.command == "envs":
             for name in environment_names():
@@ -312,6 +317,7 @@ def main(argv=None):
                 config_path=args.config,
                 asset_catalog=args.asset_catalog,
                 depth=args.depth,
+                **({"teleop_realtime": True} if realtime else {}),
                 oracle=getattr(args, "oracle", False),
                 **({"start_pose": args.start_pose} if args.start_pose else {}),
             )
@@ -375,7 +381,7 @@ def main(argv=None):
                     result = evaluate(
                         env,
                         plan,
-                        args.policy,
+                        "roboclock.policies.teleop.policy:make_realtime" if realtime else args.policy,
                         output,
                         inference_latency=args.inference_latency,
                         policy_hz=args.policy_hz,

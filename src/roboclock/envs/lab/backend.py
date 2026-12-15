@@ -154,6 +154,7 @@ class IsaacBackend:
                     break
                 self.capture_camera(1)
         self.rig_cameras.measure()
+        self.rig_cameras.start_stream()
 
     def reset(self, task):
         if getattr(task, "liquid_process", False):

@@ -71,6 +71,8 @@ class X5Episode:
         self.dt = float(sim["physics_dt"])
         self.cue_interval = int(sim["cue_interval_ticks"])
         self.depth = depth
+        self.realtime = sim.get("teleop_realtime", False)
+        self.sync_settings = None
         self.no_render = bool(sim.get("no_render", False))
         self.events = []  # probe/controller diagnostics (phases, latch, door, pickups); not scored
         self.world = None
@@ -110,13 +112,13 @@ class X5Episode:
             raise RuntimeError(f"{task.task_id} scene has no head camera {RDH.HEAD_PATH}")
         self.wrist_paths = {}
         if not self.no_render:
-            self.renderer = RDH.apply_renderer()
+            self.renderer = RDH.apply_renderer(realtime=self.realtime)
             self.wrist_paths = RDH.add_wrist_cameras(self.stage, P.ARMS)
-            self.cameras = RDH.make_cameras(self.wrist_paths)
+            self.cameras = RDH.make_cameras(self.wrist_paths, realtime=self.realtime)
         self.world.reset()
         self.world.pause()
         if self.cameras:
-            self.intrinsics = RDH.configure_cameras(self.cameras, depth)
+            self.intrinsics = RDH.configure_cameras(self.cameras, depth, realtime=self.realtime)
 
         self.dof_index = {}
         # READY_Q, or joint 0 under robot.start_pose: zero (interface.start_joints).
@@ -158,15 +160,19 @@ class X5Episode:
         self.render_interval = round(1 / (self.dt * RDH.RD.RENDER_HZ))  # 10 ticks at 250 Hz
         self._sense(advance=False)
         if self.no_render:
-            self.images_rendered = RDH.blank_observations(depth)
+            self.images_rendered = RDH.blank_observations(depth, realtime=self.realtime)
         else:
             self._prime_camera()
             # Opening a stage can reset RTX settings during the first frames: apply again, read back.
-            RDH.apply_renderer()
+            RDH.apply_renderer(realtime=self.realtime)
             self._prime_camera()
             self.renderer = RDH.renderer_readback()  # in effect after the first frames
             self._capture()
             self.image_tick = self.ticks
+            if self.realtime:
+                context = self.world.get_physics_context()
+                self.sync_settings = context.get_physx_update_transformations_settings()
+                context.set_physx_update_transformations_settings(False, False)
 
     # ---------------------------------------------------------------- simulation
     def _event(self, name, t, **data):
@@ -234,7 +240,7 @@ class X5Episode:
             self.world.render()
             renders += 1
             ready = True
-            for cam in self.cameras.values():
+            for view, cam in self.cameras.items():
                 rgb = RDH.frame_rgb(cam)
                 ready = ready and rgb is not None and rgb.std() > 1
                 if ready and self.depth:
@@ -253,10 +259,17 @@ class X5Episode:
             from roboclock.simulators.isaac.rendering import capture_camera
 
             before = float(self.world.current_time)
-            self.world.render()
-            # world.render() alone leaves the annotators one frame behind (the previous
-            # render); the Replicator step delivers this frame, as in the other domains.
-            capture_camera(1)
+            if self.realtime:
+                import omni.physx
+
+                # Flush the latest PhysX transforms once per sample, then drain the
+                # one-frame annotator delay without advancing the physics clock.
+                omni.physx.get_physx_interface().update_transformations(False, True)
+                self.world.render()
+                self.world.render()
+            else:
+                self.world.render()
+                capture_camera(1)
             if abs(float(self.world.current_time) - before) > 1e-12:
                 raise RuntimeError("Rendering advanced physics")
             self._capture()
@@ -310,6 +323,9 @@ class X5Episode:
     def close(self):
         from isaacsim.core.api import World
 
+        if self.sync_settings is not None:
+            self.world.get_physics_context().set_physx_update_transformations_settings(*self.sync_settings)
+            self.sync_settings = None
         for cam in self.cameras.values():
             cam.destroy()
         self.cameras = {}

@@ -308,3 +308,8 @@ def describe():
         "render_mode": RENDER_MODE,
         "antialiasing": ANTIALIASING,
     }
+
+
+def wrist_model(realtime=False):
+    """Keep the wrist field of view when reducing preview pixel count."""
+    return dict(WRIST_CAMERA, resolution=(320, 240)) if realtime else WRIST_CAMERA

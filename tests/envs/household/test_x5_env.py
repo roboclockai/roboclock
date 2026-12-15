@@ -492,3 +492,23 @@ def test_unchanged_arm_targets_are_not_rewritten():
     ep.rewrite = {"Right"}  # the privileged oracle's controller wrote the right arm (same values)
     ep.apply(action)
     assert [name for name, _ in calls] == ["Left", "Right"] and ep.rewrite == set()
+
+
+@pytest.mark.parametrize("realtime", [True, False])
+def test_household_teleop_camera_profile(realtime):
+    from roboclock.envs.household.x5.env import HouseholdX5Env
+    from roboclock.envs.household.x5.robodojo import blank_observations, rendered_intrinsics_report
+
+    env = HouseholdX5Env("A4", runtime=object(), depth=True, teleop_realtime=realtime)
+    images = blank_observations(True, realtime=realtime)
+    spaces = env.observation_space.spaces
+    assert {k for k in spaces if k.endswith(("rgb", "depth"))} == set(images)
+    assert all(spaces[k].contains(v) for k, v in images.items())
+    assert images["depth"].shape == (480, 640)
+    assert images["right_wrist_rgb"].shape == ((240, 320, 3) if realtime else (480, 640, 3))
+    assert images["left_wrist_depth"].shape == images["left_wrist_rgb"].shape[:2]
+    report = rendered_intrinsics_report(realtime=realtime)
+    assert report["cam_left_wrist"]["resolution"] == ([320, 240] if realtime else [640, 480])
+    if realtime:
+        assert env.config["sim"]["physics_to_usd"]
+    env.close()

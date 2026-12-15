@@ -386,6 +386,7 @@ def test_capture_renders_the_current_tick_once(monkeypatch):
     rendering.capture_camera = lambda subframes=1: calls.append("capture")
     monkeypatch.setitem(sys.modules, "roboclock.simulators.isaac.rendering", rendering)
     adapter = Adapter.__new__(Adapter)
+    adapter.preview = types.SimpleNamespace(enabled=False)
     adapter.no_render, adapter.ticks, adapter._images, adapter._image_tick = False, 0, None, None
     adapter.settings = {"observation": {"render_updates": 1, "rt_subframes": 1}}
     world = types.SimpleNamespace(current_time=0.0, render=lambda: calls.append("render"))
