@@ -52,6 +52,10 @@ NUMERIC_METRICS = (
     "number_of_actions",
     "mean_position_error",
     "mean_orientation_error",
+    "rtf",
+    "render_fps",
+    "concurrent_sim_time",
+    "floored_queries",
 )
 
 

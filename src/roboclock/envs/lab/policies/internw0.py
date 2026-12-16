@@ -172,10 +172,13 @@ class InternW0Policy:
             "state": state,
         }
 
+    def will_query(self, observation):
+        return not self.queue
+
     def act(self, observation):
         self.step += 1
         self.check_rate(observation)
-        due = not self.queue
+        due = self.will_query(observation)
         if due or self.render_all or self.vision is None or frame_needed(self.step):
             self.vision = self.render(observation)
         request = self.observation(observation)

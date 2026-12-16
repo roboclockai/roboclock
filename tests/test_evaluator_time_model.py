@@ -146,11 +146,11 @@ def wall_clock(monkeypatch):
     return install
 
 
-def run(monkeypatch, tmp_path, policy, *, name="module:factory", delay=0.0, **kwargs):
+def run(monkeypatch, tmp_path, policy, *, name="module:factory", delay=0.0, time_model="block", **kwargs):
     env = FakeEnv(kwargs.pop("max_time", 0.2))
     monkeypatch.setattr(evaluator, "load_policy", lambda _name, _env: policy)
     plan = [{"task_id": "A1", "difficulty": "easy", "seed": 0, "control_delay": delay}]
-    evaluator.evaluate(env, plan, name, tmp_path, **kwargs)
+    evaluator.evaluate(env, plan, name, tmp_path, time_model=time_model, **kwargs)
     row = json.loads((tmp_path / "episodes.jsonl").read_text())
     manifest = json.loads((tmp_path / "manifest.json").read_text())
     return env, row, manifest
@@ -291,7 +291,7 @@ def test_images_render_only_for_queries_and_rendering_is_not_inference(monkeypat
     policy = ImagePolicy(chunk=3)
     monkeypatch.setattr(evaluator, "load_policy", lambda _name, _env: policy)
     plan = [{"task_id": "A1", "difficulty": "easy", "seed": 0, "control_delay": 0.0}]
-    evaluator.evaluate(env, plan, "module:factory", tmp_path)
+    evaluator.evaluate(env, plan, "module:factory", tmp_path, time_model="block")
     row = json.loads((tmp_path / "episodes.jsonl").read_text())
     # 30 ms of inference rounds up to 8 ticks (32 ms); the 300 ms render is not charged.
     assert env.latencies() == pytest.approx([0.03] * row["queries"])

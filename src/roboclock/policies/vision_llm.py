@@ -392,8 +392,11 @@ class VisionLLMPolicy:
         self.expected = None
         self.queried = True
 
+    def will_query(self, observation):
+        return not self.queue
+
     def act(self, observation):
-        self.queried = not self.queue
+        self.queried = self.will_query(observation)
         if self.queried:
             self.queue = self.plan(observation)
         return self.queue.pop(0)

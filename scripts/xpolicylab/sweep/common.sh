@@ -2,8 +2,8 @@
 # vision-LLM models (local vLLM servers or a hosted OpenAI-compatible API).
 SWEEP_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$SWEEP_DIR/../../.." && pwd)
-ROOT=${SWEEP_ROOT:-$WORK_DIR/robodojo_sweep}
-ROBODOJO=${ROBODOJO:-$ROBODOJO_DIR}
+ROOT=${SWEEP_ROOT:-${WORK_DIR:-$REPO/results}/robodojo_sweep}
+ROBODOJO=${ROBODOJO:-${ROBODOJO_DIR:-$REPO/../RoboDojo}}
 PY=${SIM_PYTHON:-python}
 DIFFICULTY=${DIFFICULTY:-easy}
 SEEDS=${SEEDS:-3}
@@ -11,13 +11,25 @@ SEED_START=${SEED_START:-0}
 ENVS=${ENVS:-"lab hospital household sports industry"}
 TASKS=${TASKS:-}                                  # optional filter, e.g. "household:B2 lab:A5"
 FIRST_TASKS=${FIRST_TASKS:-}                      # optional, queued first, e.g. "hospital:A1"
-# zero: the simulation pauses during inference; measured: each query's server time passes in simulation
-# (needs one episode per server, see launch.sh); ideal: see roboclock eval --help.
-LATENCY=${LATENCY:-zero}
+# Lightweight cameras and 1x pacing are independent of the inference schedule.
+export REALTIME_ENV=${REALTIME_ENV:-0}
+case "$REALTIME_ENV" in
+  0|1) ;;
+  *) echo "REALTIME_ENV must be 0 or 1" >&2; exit 1 ;;
+esac
+# TIME_MODEL selects the schedule within each slot. Each slot owns its simulator.
+export TIME_MODEL=${TIME_MODEL:-concurrent}
+case "$TIME_MODEL" in
+  concurrent) LATENCY=${LATENCY:-measured} ;;
+  block|streaming) LATENCY=${LATENCY:-zero} ;;  # Preserve legacy sweep defaults.
+  *) echo "TIME_MODEL must be block or concurrent" >&2; exit 1 ;;
+esac
+export LATENCY
 # Control-interface delay delta (s) charged per model query on top of its inference latency (roboclock eval
 # --control-delay). The paper's Latency-Aligned mode uses one 50 Hz control step, 0.02 s; the
 # inference-paused (zero) runs use none. Set CONTROL_DELAY to override either.
 if [ "$LATENCY" = zero ]; then CONTROL_DELAY=${CONTROL_DELAY:-0}; else CONTROL_DELAY=${CONTROL_DELAY:-0.02}; fi
+export CONTROL_DELAY
 # Isaac starts wait while the 1-min load is above LOAD_MAX. At zero latency the load overstates CPU use
 # (Isaac idles while it waits for the model): 17 episodes gave load 115 with 51% of the CPU idle.
 LOAD_MAX=${LOAD_MAX:-$(( $(nproc) * 3 / 2 ))}
@@ -39,7 +51,7 @@ fi
 
 # Vision-LLM models (KIND vllm and api) run the primitive agent (roboclock.policies.vision_llm_primitives).
 VLLM_PYTHON=${VLLM_PYTHON:-python}
-MODELS_DIR=${MODELS_DIR:-$MODELS_DIR}
+MODELS_DIR=${MODELS_DIR:-$REPO/../models}
 VLM_MAX_QUERIES=${VLM_MAX_QUERIES:-300}        # model turns per episode, then the arms hold (0: no cap)
 VLM_MAX_QUERIES_C=${VLM_MAX_QUERIES_C:-100}    # the same for C-class (throughput) tasks (user, 2026-11-09)
 # LATENCY=ideal charges each turn ttft_s + output_tokens / max_tokens_per_s from this file (roboclock eval
@@ -54,10 +66,7 @@ JOBS_FILE=${JOBS_FILE:-}
 # first of $API_KEY_FILE and $API_KEY_FILE that exists). NV_API_KEY_INDEX names the
 # line, or several ("1,2"): the slots then take the keys in turn, so one sweep spreads over several keys.
 NV_API_URL=${NV_API_URL:-https://inference-api.example.com/v1}
-if [ -z "${NV_API_KEY_FILE:-}" ]; then
-  NV_API_KEY_FILE=$API_KEY_FILE
-  [ -f "$NV_API_KEY_FILE" ] || { [ -f $API_KEY_FILE ] && NV_API_KEY_FILE=$API_KEY_FILE; }
-fi
+NV_API_KEY_FILE=${NV_API_KEY_FILE:-${API_KEY_FILE:-}}
 NV_API_KEY_INDEX=${NV_API_KEY_INDEX:-1}
 
 # model_cfg MODEL sets one model's settings:
@@ -135,7 +144,19 @@ model_cfg() {
     *) echo "unknown model '$1' (wallx internw0 internw0ft vpp2 awomo xvla g05 openwam pi05," \
             "qwen38 muse gemma4 qwen35_9b qwen35_4b flashnext, nv/<model id>)" >&2; return 1 ;;
   esac
-  PER_GPU=${SWEEP_PER_GPU:-$PER_GPU}; SLOTS_PER_GPU=${SWEEP_SLOTS_PER_GPU:-$SLOTS_PER_GPU}
+  PER_GPU=${SWEEP_PER_GPU:-$PER_GPU}
+  # Measured latency needs one simulator per local server. A vLLM server can
+  # span several GPUs, so run its simulator on the first GPU in the group.
+  SLOT_GPU_STRIDE=1
+  if [ "$LATENCY" = measured ]; then
+    if [ "$KIND" = vllm ]; then
+      SLOT_GPU_STRIDE=$TP
+      SLOTS_PER_GPU=1
+    elif [ "$KIND" = xpolicylab ] && [ "$SLOTS_PER_GPU" -gt "$PER_GPU" ]; then
+      SLOTS_PER_GPU=$PER_GPU
+    fi
+  fi
+  SLOTS_PER_GPU=${SWEEP_SLOTS_PER_GPU:-$SLOTS_PER_GPU}
   WALL_PER_SIM=${SWEEP_WALL_PER_SIM:-$WALL_PER_SIM}
 }
 

@@ -23,7 +23,7 @@ for spec in "$@"; do
   # A server times each query from before its own queue (XPolicyLab's latency_ms) or the client times the
   # round trip (vision-LLM agent), so under measured latency an episode sharing a server is charged the other
   # episodes' inference too: one episode per server. A hosted API's round trip includes the network.
-  if [ "$LATENCY" = measured ] && [ "$KIND" != api ] && [ $(( ${#G[@]} * SLOTS_PER_GPU )) -gt "$n" ]; then
+  if [ "$LATENCY" = measured ] && [ "$KIND" != api ] && [ $(( ${#G[@]} / SLOT_GPU_STRIDE * SLOTS_PER_GPU )) -gt "$n" ]; then
     echo "$M: measured latency needs one episode per server (lower SWEEP_SLOTS_PER_GPU)"; exit 1
   fi
   if [ "$SHARE" = no ] && [ "$SLOTS_PER_GPU" -gt "$PER_GPU" ]; then
@@ -52,13 +52,14 @@ s = l(sys.argv[1] or None); sys.exit(0 if sys.argv[2] in s else 1)" "$MODEL_SPEE
       vllm)
         echo "model $SERVED from $MODELS_DIR/$VLM_DIR on vLLM ($("$VLLM_PYTHON" -c 'import vllm; print(vllm.__version__)' 2>/dev/null)), TP $TP"
         echo "agent $POLICY $POLICY_ARGS, native tool calling ($TOOL_PARSER parser), thinking budget 1024, ${VISION_LLM_HISTORY:-4} past turns in view, at most $VLM_MAX_QUERIES queries per episode ($VLM_MAX_QUERIES_C for C tasks)"
-        echo "layout $spec, one server per $TP GPU(s), $SLOTS_PER_GPU episodes per GPU" ;;
+        echo "layout $spec, one server per $TP GPU(s), $((TP / SLOT_GPU_STRIDE * SLOTS_PER_GPU)) episodes per server" ;;
       api)
         if [ -n "${NVIDIA_API_KEY:-}" ]; then key="NVIDIA_API_KEY"; else key="line(s) $NV_API_KEY_INDEX of $NV_API_KEY_FILE, one per slot in turn"; fi
         echo "model $API_MODEL at $NV_API_URL (key from $key)"
         echo "agent $POLICY $POLICY_ARGS, native tool calling, openai dialect, reasoning_effort ${VISION_LLM_REASONING_EFFORT:-medium}, max_tokens ${VISION_LLM_MAX_TOKENS:-4096}, ${VISION_LLM_HISTORY:-6} past turns in view, at most $VLM_MAX_QUERIES queries per episode ($VLM_MAX_QUERIES_C for C tasks)"
         echo "layout $spec, $SLOTS_PER_GPU episodes per GPU" ;;
     esac
+    echo "time model $TIME_MODEL, realtime environment $REALTIME_ENV"
     echo "episodes $DIFFICULTY, seeds $SEED_START..$((SEED_START + SEEDS - 1)), envs $ENVS${TASKS:+, tasks $TASKS}, $LATENCY inference latency, control delay ${CONTROL_DELAY} s"
     if [ "$LATENCY" = ideal ]; then
       f=${MODEL_SPEEDS:-$REPO/src/roboclock/evaluation/model_speeds.yaml}
@@ -114,7 +115,8 @@ for spec in "$@"; do
   fi
   : > "$W/slots.txt"
   slot=0  # numbers the model's slots: an API model's slots take its keys in turn
-  for g in "${G[@]}"; do
+  for ((i=0; i<${#G[@]}; i+=SLOT_GPU_STRIDE)); do
+    g=${G[i]}
     if [ "$KIND" = api ]; then
       ports=(-)
     else  # the servers whose GPUs include g

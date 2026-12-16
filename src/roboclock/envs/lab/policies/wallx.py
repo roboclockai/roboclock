@@ -228,9 +228,12 @@ class WallXPolicy:
             self.rate_checked = np.isfinite(step)
         self.previous_time = now
 
+    def will_query(self, observation):
+        return self.since_request >= self.replan
+
     def act(self, observation):
         self.frame += 1
-        due = self.since_request >= self.replan
+        due = self.will_query(observation)
         self.check_rate(observation)
         head_jpeg = None
         if due or self.record_all or self.frame in self.wanted:

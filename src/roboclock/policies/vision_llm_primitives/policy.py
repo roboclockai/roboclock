@@ -117,7 +117,23 @@ class PrimitivePolicy:
         self.turn_end = -math.inf
         self.queried = True
 
+    def will_query(self, observation):
+        # A running skill may finish inside act(). Only promise a model turn
+        # when it is already due, before advancing any generators.
+        return (
+            self.active is None and not self.calls
+            and float(np.ravel(observation["sim_time"])[0]) >= self.turn_end
+            and (not self.max_queries or self.requests < self.max_queries)
+        )
+
     def act(self, observation):
+        return self._advance(observation, allow_query=True)
+
+    def prepare_action(self, observation):
+        """Advance local skills once. Stop at a model turn so act() can resume on the worker."""
+        return self._advance(observation, allow_query=False)
+
+    def _advance(self, observation, *, allow_query):
         self.queried = False
         now = float(np.ravel(observation["sim_time"])[0])
         while True:
@@ -127,6 +143,9 @@ class PrimitivePolicy:
                         break  # hold until the turn has lasted its minimum
                     if self.max_queries and self.requests >= self.max_queries:
                         break  # query cap reached: hold the current command
+                    if not allow_query:
+                        # The preceding skill has finished. Its results are already recorded.
+                        return None
                     self.calls = self.plan(observation)
                     runnable = any("error" not in call for call in self.calls[:1])
                     self.turn_end = now + (MIN_TURN if runnable else ERROR_HOLD)

@@ -229,3 +229,37 @@ def test_replay_check_packs_a_demo_frame_like_robodojo(monkeypatch):
         np.testing.assert_allclose(ours["state"][key], value, atol=1e-6, err_msg=key)
     assert ours["instruction"] == native["instruction"]
     assert set(ours["vision"]) == set(native["vision"])
+
+
+def test_connection_shutdown_closes_socket_before_retiring_worker(monkeypatch):
+    import socket
+    import threading
+
+    # asyncio silently drops a denied self-pipe write. Detect that sandbox
+    # restriction before waiting on a loop that cannot be woken up.
+    try:
+        sender, receiver = socket.socketpair()
+        with sender, receiver:
+            sender.send(b"x")
+    except PermissionError:
+        pytest.skip("asyncio cross-thread wakeups require a writable socket pair")
+
+    closed = []
+
+    class Socket:
+        async def close(self):
+            closed.append(threading.current_thread())
+
+    async def connect(url, cookie):
+        return Socket()
+
+    monkeypatch.setattr(xpolicylab.Connection, "open", staticmethod(connect))
+    monkeypatch.setattr(xpolicylab.Connection, "request", lambda *_: {})
+    monkeypatch.setattr(xpolicylab, "_CONNECTIONS", {})
+    monkeypatch.setenv("XPOLICYLAB_URL", "ws://stub")
+    client = xpolicylab.connection()
+    assert client is xpolicylab.connection()
+    xpolicylab.close_connections()
+    xpolicylab.close_connections()
+    assert closed == [client.thread]
+    assert client.loop.is_closed() and not client.thread.is_alive()

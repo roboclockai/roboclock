@@ -141,7 +141,7 @@ class Policy:
 
 - **Remote policies.** Policies served through [XPolicyLab](https://github.com/XPolicyLab/XPolicyLab) on RoboDojo's `arx_x5` layout run unchanged; launch scripts for π<sub>0.5</sub>, X-VLA, WALL-OSS, InternW0, OpenWAM and others are in [`scripts/xpolicylab/`](scripts/xpolicylab/).
 - **VLM agents.** Hosted and local vision-language models act through tool-calling agents; see [bundled policies](docs/usage.md#bundled-policies).
-- **Time model.** Every model query is charged its measured inference time in simulation time, which gives LTSR. `--inference-latency zero` pauses the clock during inference instead, which gives TSR.
+- **Time model.** Models default to concurrent inference and physics with measured latency (LTSR). Add `--realtime-env` for lightweight rendering with 1× pacing. Use `--time-model block` to reproduce the original schedule. `--inference-latency zero` pauses simulation during inference (TSR).
 
 ## 🏆 Leaderboard
 

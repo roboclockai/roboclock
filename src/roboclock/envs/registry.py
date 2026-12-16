@@ -57,11 +57,20 @@ def get_environment(name: str = "lab") -> EnvironmentSpec:
         ) from None
 
 
-def create_env(environment="lab", task_id=None, difficulty=None, **kwargs):
+def create_env(environment="lab", task_id=None, difficulty=None, *, realtime_env=False, **kwargs):
+    """Use the interactive camera profile and enable 1x pacing in evaluate() on request."""
     spec = get_environment(environment)
-    return import_symbol(spec.factory)(
+    if realtime_env:
+        if environment not in BUILTIN_DOMAINS:
+            raise ValueError("The real-time environment requires a built-in domain")
+        # The five backends already share this renderer switch with teleoperation.
+        kwargs["teleop_realtime"] = True
+    env = import_symbol(spec.factory)(
         task_id or spec.default_task, canonical_difficulty(difficulty) or spec.difficulties[0], **kwargs
     )
+    if realtime_env:
+        env.realtime_env = True
+    return env
 
 
 # Built-ins declare metadata in their own domain; adding one only adds a spec here.
@@ -74,3 +83,4 @@ _BUILTIN_SPECS = (
 )
 for _reference in _BUILTIN_SPECS:
     register_environment(import_symbol(_reference))
+BUILTIN_DOMAINS = tuple(_ENVIRONMENTS)

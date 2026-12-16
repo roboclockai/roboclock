@@ -114,10 +114,13 @@ class G05Policy:
             self.rate_checked = np.isfinite(step)
         self.previous_time = now
 
+    def will_query(self, observation):
+        return not self.queue
+
     def act(self, observation):
         self.frame += 1
         self.check_rate(observation)
-        self.queried = not self.queue
+        self.queried = self.will_query(observation)
         if self.queried:
             self.queue = self.infer(observation)
         else:

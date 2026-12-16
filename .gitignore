@@ -10,6 +10,9 @@ build/
 dist/
 .DS_Store
 
+# Local documentation and site builds
+/docs/
+
 # Run outputs
 results/
 /web_result/

@@ -38,6 +38,8 @@ case $KIND in
 esac
 if [ "${SWEEP_FRAMES:-0}" = 1 ] && [ -n "$FRAMEVAR" ]; then export "$FRAMEVAR=$W/frames/$NAME"; fi
 if [ "$SHARE" != yes ] && [ "$SHARE" != no ] && [ "$SLOTS_PER_GPU" -gt "$PER_GPU" ]; then export "$SHARE=1"; fi
+ENV_ARGS=()
+if [ "$REALTIME_ENV" = 1 ]; then ENV_ARGS=(--realtime-env); fi
 SPEED_ARGS=()
 if [ "$LATENCY" = ideal ] && [ -n "$MODEL_SPEEDS" ]; then SPEED_ARGS=(--model-speeds "$MODEL_SPEEDS"); fi
 timeout_s=$(python3 -c "print(int(900 + float('$MAXT') * $WALL_PER_SIM))")
@@ -53,8 +55,8 @@ for attempt in 1 2 3 4 5; do
     while [ \$(awk '{print int(\$1)}' /proc/loadavg) -gt $LOAD_MAX ]; do sleep 15; done"
   start=$(date +%s)
   timeout "$timeout_s" "$PY" -m roboclock eval --env "$E" --task "$T" --difficulty "$DIFFICULTY" \
-    --seeds 1 --seed-start "$SEED" --policy "$POLICY" $POLICY_ARGS --inference-latency "$LATENCY" --control-delay "$CONTROL_DELAY" \
-    "${SPEED_ARGS[@]}" --output "$W/out/$NAME" < /dev/null > "$W/logs/$NAME.log" 2>&1
+    --seeds 1 --seed-start "$SEED" --policy "$POLICY" $POLICY_ARGS --time-model "$TIME_MODEL" --inference-latency "$LATENCY" --control-delay "$CONTROL_DELAY" \
+    "${ENV_ARGS[@]}" "${SPEED_ARGS[@]}" --output "$W/out/$NAME" < /dev/null > "$W/logs/$NAME.log" 2>&1
   rc=$?
   # Isaac sometimes cannot see the GPU at start-up. Nothing ran, so start again.
   grep -q "Vulkan cannot enumerate a GPU" "$W/logs/$NAME.log" || break
