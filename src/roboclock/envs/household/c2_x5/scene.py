@@ -6,9 +6,11 @@ bottle in front of its base (inner side). A bottle pours outward along the row: 
 glass on the inner side and tilts outward until its mouth is over that glass. The cola is a PhysX particle fluid inside the
 bottle (simulation stage); the bottle is a slim 54 mm proxy so the 60.3 mm jaw opening clears it by 3 mm per side.
 """
-import numpy as np
 from pxr import Gf, UsdGeom
 
+from roboclock.envs.household.c2_x5.geometry import (
+    BODY_TOP, BOTTLE_R, GLASS_FLOOR, GLASS_R, GLASS_R_IN, GLASS_RIM, LINE_Z, MOUTH_Z, NECK_R_IN, TARGET_ML,
+)
 from roboclock.envs.household.x5 import scene_lib as L
 from roboclock.envs.household.x5.scene_lib import H
 from roboclock.envs.household.x5.scene_parts import glass_mdl, lathe
@@ -20,15 +22,10 @@ GLASS_XY = [(x, ROW_Y) for x in GLASS_X]
 # head image (they rise toward the camera). Now in front of each arm, inside its base, clear of the ready-pose fingers.
 BOTTLE_XY = [(.06, 0.), (.54, 0.)]
 # bottle (origin at the base centre): body outer r 27 mm (wall 3 mm) to 26 cm, shoulder, neck (inner r 11 mm)
-BOTTLE_R, BOTTLE_R_IN, BODY_TOP, NECK_R_IN, MOUTH_Z = .027, .024, .26, .011, .315
 BOTTLE_PROFILE = [(0., 0.), (.024, 0.), (.027, .006), (.027, BODY_TOP), (.0135, BODY_TOP+.02), (.0135, MOUTH_Z),
                   (NECK_R_IN, MOUTH_Z), (NECK_R_IN, BODY_TOP+.02)]
 # tumbler (origin at the base centre): outer r 29 mm, inner r 25.5 mm, 6 mm base, rim at 8.5 cm
-GLASS_R, GLASS_R_IN, GLASS_FLOOR, GLASS_RIM = .029, .0255, .006, .085
 GLASS_PROFILE = [(0., 0.), (GLASS_R, 0.), (GLASS_R, GLASS_RIM), (GLASS_R_IN, GLASS_RIM), (GLASS_R_IN, GLASS_FLOOR), (0., GLASS_FLOOR)]
-TARGET_ML = 90.
-# white line at 90 ml: the particle fluid rests 1.5 mm off the walls (its rest offset), so its free radius is 24 mm
-LINE_Z = GLASS_FLOOR+TARGET_ML*1e-6/(np.pi*(GLASS_R_IN-.0015)**2)
 
 
 def build(ctx):

@@ -191,7 +191,7 @@ tasks:
   # later overshoots. The reference oracle (seeds 0-9 x 3 levels) acts within 0.04 s of the window
   # midpoint at every level, and its device action itself (start to actuation) takes at most
   # 0.34 / 1.33 s (A1 / A2), well inside the hard widths.
-  A1:  # drip chamber level: open the roller clamp, then slide it shut inside the band (window 3-6 s)
+  A1:  # drip chamber level: open the roller clamp, then slide it shut inside the band (window 3-9 s)
     # The level is still until the robot opens the clamp; it reaches the band fill_lead seconds after
     # the opening (seeded, the same for every level of a seed). windows are relative to the opening;
     # open_allowance seconds are added to the episode for the opening itself.
@@ -201,17 +201,17 @@ tasks:
     open_allowance: 6.0
     tail: 3.0
     film_iso: 96  # head-camera exposure (see visuals.film_iso)
-    easy: {window_width: [6.0, 6.0]}
+    easy: {window_width: [9.0, 9.0]}
     medium: {window_width: [4.5, 4.5]}
     hard: {window_width: [3.0, 3.0]}
   A2:  # two 100 mL gravity bags, wide open: turn the selector to bag 2 after bag 1 empties and
-    # before its drip chamber runs dry (window 3-8 s)
+    # before its drip chamber runs dry (window 3-10 s)
     window_profile: process
     num_items_range: [1, 1]
     window_open_range: [5.0, 7.5]
     tail: 3.0
     film_iso: 88  # head-camera exposure (see visuals.film_iso)
-    easy: {window_width: [8.0, 8.0]}
+    easy: {window_width: [10.0, 10.0]}
     medium: {window_width: [5.5, 5.5]}
     hard: {window_width: [3.0, 3.0]}
   A3:  # bag-valve ventilation of an intubated manikin (tasks/window/bvm_ventilation.py):
@@ -225,11 +225,11 @@ tasks:
     first_beat_range: [7.0, 9.0]
     tail: 2.0
     film_iso: 116  # head-camera exposure (see visuals.film_iso): reset-frame mean luma 150.6 at 104
-    # Window around each beat: +-1.5 / +-1.0 / +-0.5 s (hard is the suite's 1 s floor). The beats
+    # Window around each beat: +-2.5 / +-1.0 / +-0.5 s (hard is the suite's 1 s floor). The beats
     # are a fixed 10/min metronome, so the mean rate is 10/min at every level; a single
-    # breath-to-breath interval may be 3-9 / 4-8 / 5-7 s. The oracle delivers within 0.01 s of
+    # breath-to-breath interval may be 1-11 / 4-8 / 5-7 s. The oracle delivers within 0.01 s of
     # the beat (seeds 0-9 x 3 levels).
-    easy: {window_width: [3.0, 3.0]}
+    easy: {window_width: [4.0, 4.0]}
     medium: {window_width: [2.0, 2.0]}
     hard: {window_width: [1.0, 1.0]}
   A4:  # start the infusion: 1 spike + hang the saline bag, 2 press pump START (in order).
@@ -243,7 +243,7 @@ tasks:
     # reference oracle (seeds 0-9 x 3 levels, zero latency/delay, tucked start, both steps;
     # 6.44-6.66 s): hard = max(t / 0.8, t + 0.3 s), medium = sqrt(easy * hard).
     # Easy (a documented time where one exists, else 4 x t): no document, so 4 x 6.66 = 26.64 s.
-    easy: {response_limit: [26.64, 26.64]}
+    easy: {response_limit: [45.0, 45.0]}
     medium: {response_limit: [14.9, 14.9]}
     hard: {response_limit: [8.33, 8.33]}
   B4:  # ventilator circuit disconnection:
@@ -259,7 +259,7 @@ tasks:
     # tucked start: reconnected 3.08-3.14 s after the disconnection, of which 0.45 s is the
     # pop-off itself and 1.30-1.36 s pass before the grasp): hard = max(t / 0.8, t + 0.3 s, 1 s)
     # = 3.93 s; medium = sqrt(easy * hard).
-    easy: {response_limit: [20.0, 20.0]}
+    easy: {response_limit: [30.0, 30.0]}
     medium: {response_limit: [8.87, 8.87]}
     hard: {response_limit: [3.93, 3.93]}
   B5:  # anaphylaxis auto-injector:
@@ -320,7 +320,7 @@ tasks:
     # bleeding stopped at 3.56-3.92 s; turns of 167-194 degrees): hard = max(t / 0.8, t + 0.3 s,
     # 1 s) = 5.44 s; medium = sqrt(easy * hard). (The forced range extremes, 164 and 196 degrees,
     # take 3.86-4.42 s.)
-    easy: {response_limit: [24.0, 24.0]}
+    easy: {response_limit: [32.0, 32.0]}
     medium: {response_limit: [11.43, 11.43]}
     hard: {response_limit: [5.44, 5.44]}
   B1:  # oxygen desaturation:

@@ -154,6 +154,11 @@ class Adapter:
             self.presentation_paused = bool(
                 presentation is not None and rig_cameras.disable_updates(presentation)
             )
+        if self.preview.enabled:
+            # Joint position limits are constant for the life of this stage.
+            # Avoid a full property readback on every gravity compensation tick.
+            for rig in self.rigs():
+                rig.preview_limits = rig.robot.dof_properties.copy()
         self.control_steps = 0
         self._images = None
         self._image_tick = None
@@ -173,7 +178,8 @@ class Adapter:
             if self.done:
                 break
         self.control_steps += 1
-        self.after_control()
+        if not self.preview.enabled:
+            self.after_control()
 
     def advance(self, count):
         """Physics ticks under the previous command (injected policy latency)."""
@@ -181,7 +187,8 @@ class Adapter:
             if self.done:
                 break
             self.tick()
-        self.after_control()
+        if not self.preview.enabled:
+            self.after_control()
 
     @property
     def world(self):
@@ -214,6 +221,10 @@ class Adapter:
         if not self.render_due():
             return {key: value.copy() for key, value in self._images.items()}
         observation = self.settings["observation"]
+        # Clock labels, lamps and note positions are purely visual. Defer
+        # those USD edits until the camera actually observes this tick.
+        if self.preview.enabled and self._images is not None:
+            self.after_control()
         self.before_capture()
         before = float(self.world.current_time)
         if self.preview.enabled and self._images is not None:

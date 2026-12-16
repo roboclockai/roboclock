@@ -166,8 +166,10 @@ class Oracle:
                                                max_contact_count=4096))
         spoon = Usd.Stage.Open(str(P.L.REUSED/'spoon/spoon_2.usd'))
         mesh = UsdGeom.Mesh(next(p for p in spoon.Traverse() if p.IsA(UsdGeom.Mesh)))
-        native = np.array([UsdGeom.XformCache().GetLocalToWorldTransform(mesh.GetPrim()).Transform(v) for v in mesh.GetPointsAttr().Get()])
-        self.spoon_head = native[native[:, 0] > .030]*1.2
+        transform = UsdGeom.XformCache().GetLocalToWorldTransform(mesh.GetPrim())
+        native = np.array([transform.Transform(v) for v in mesh.GetPointsAttr().Get()])
+        # Contiguous X/Y/Z rows keep the per-tick extrema and reductions cheap.
+        self.spoon_head = np.ascontiguousarray(native[native[:, 0] > .030].T*1.2)
         a = np.linspace(0, 2*np.pi, 24, endpoint=False)
         self.rim = np.column_stack((JAR_MOUTH_R*np.cos(a), JAR_MOUTH_R*np.sin(a), np.full_like(a, JAR_MOUTH_Z)))
         self.cue_ops = {name: _ops(stage, path) for name, path in
@@ -221,14 +223,20 @@ class Oracle:
         rim = jr.apply(self.rim)+jp
         self.lip = lip = rim[int(np.argmin(rim[:, 2]))]
         over = bool(np.linalg.norm(lip[:2]-CUP) < CUP_R-.004 and lip[2] > TEA_Z)
-        hp = st['Spoon']['r'].apply(self.spoon_head)+st['Spoon']['p']
-        head = hp.mean(0)
-        st.update(head_min_z=float(hp[:, 2].min()), head_max_z=float(hp[:, 2].max()), spoon_jaw_forces=norm[1, 2:4].tolist(),
+        hp = st['Spoon']['r'].as_matrix() @ self.spoon_head
+        hp += st['Spoon']['p'][:, None]
+        x, y, z = hp
+        head = hp.mean(axis=1)
+        st.update(head_min_z=float(z.min()), head_max_z=float(z.max()), spoon_jaw_forces=norm[1, 2:4].tolist(),
                   jar_jaw_forces=norm[0, 0:2].tolist(), tilt=tilt)
         self.support = {'SugarJar': bool(norm[0, 4] > .05), 'Spoon': bool(norm[1, 6] > .04 or norm[1, 4] > .04)}
+        # Both pinch tests use the same two measured hand frames on this tick.
+        hands = {}
         for i, side, cols in [(0, 'Left', [0, 1]), (1, 'Right', [2, 3])]:
             tcp, rot = self.servos[side].pose()
-            rel = rot.inv().apply(positions[i]-tcp)
+            inverse = rot.inv()
+            hands[side] = tcp, inverse
+            rel = inverse.apply(positions[i]-tcp)
             speed = 0. if side not in self.previous_rel else float(np.linalg.norm(rel-self.previous_rel[side])/dt)
             self.previous_rel[side] = rel
             bilateral = bool(np.all(norm[i, cols] > .04) and speed < .10)
@@ -241,12 +249,12 @@ class Oracle:
         # right jaws on the jar and the left jaws on the spoon. The oracle's control keeps reading self.grasped.
         other = {}
         for i, side, cols in [(0, 'Right', [2, 3]), (1, 'Left', [0, 1])]:
-            tcp, rot = self.servos[side].pose()
-            other[OBJECTS[i]] = self.other[side].step(norm[i, cols], rot.inv().apply(positions[i]-tcp), dt)
+            tcp, inverse = hands[side]
+            other[OBJECTS[i]] = self.other[side].step(norm[i, cols], inverse.apply(positions[i]-tcp), dt)
         jar_held = self.grasped['Left'] or other['SugarJar']
         spoon_held = self.grasped['Right'] or other['Spoon']
-        radial = np.linalg.norm(hp[:, :2]-CUP, axis=1)
-        in_cup = bool(radial.max() < CUP_R and hp[:, 2].max() < TEA_Z and hp[:, 2].min() > CUP_FLOOR)
+        radius = float(np.sqrt(((x-CUP[0])**2+(y-CUP[1])**2).max()))
+        in_cup = bool(radius < CUP_R and st['head_max_z'] < TEA_Z and st['head_min_z'] > CUP_FLOOR)
         if in_cup and spoon_held:
             angle = float(np.arctan2(head[1]-CUP[1], head[0]-CUP[0]))
             if self.last_angle is not None:
@@ -259,18 +267,18 @@ class Oracle:
         jar_down = (self.support['SugarJar'] and released['SugarJar'] and tilt < 10. and np.linalg.norm(vel[0, :3]) < .025
                     and jp[2] < H+.005)
         c, sn = np.cos(self.basket_yaw), np.sin(self.basket_yaw)  # spoon head in the (moved, turned) basket frame
-        bx = c*(hp[:, 0]-self.basket[0])+sn*(hp[:, 1]-self.basket[1])
-        by = -sn*(hp[:, 0]-self.basket[0])+c*(hp[:, 1]-self.basket[1])
+        dx, dy = x-self.basket[0], y-self.basket[1]
+        bx, by = c*dx+sn*dy, -sn*dx+c*dy
         spoon_park = (self.support['Spoon'] and released['Spoon'] and np.linalg.norm(vel[1, :3]) < .025
                       and bx.min() > -.061 and bx.max() < .061 and by.min() > -.040 and by.max() < .040
-                      and hp[:, 2].min() > H+.002 and hp[:, 2].max() < H+.046)
+                      and st['head_min_z'] > H+.002 and st['head_max_z'] < H+.046)
         self.park = {'SugarJar': self.park['SugarJar']+dt if jar_down else 0., 'Spoon': self.park['Spoon']+dt if spoon_park else 0.}
         tipped = tilt > 60. and not jar_held and jp[2] < H+.06  # lying on the counter
         self.row = {'tool_positions': positions.tolist(), 'tool_quaternions_wxyz': quats.tolist(), 'tool_velocities': vel.tolist(),
                     'contact_forces_N': norm.tolist(), 'jar_tilt_deg': tilt, 'jar_lip': lip.tolist(), 'mouth_over_glass': over,
                     'jar_held': bool(jar_held), 'spoon_head_center': head.tolist(),
-                    'head_xy_bounds': [hp[:, :2].min(0).tolist(), hp[:, :2].max(0).tolist()],
-                    'head_z_interval': [float(hp[:, 2].min()), float(hp[:, 2].max())], 'head_max_cup_radius': float(radial.max()),
+                    'head_xy_bounds': [hp[:2].min(1).tolist(), hp[:2].max(1).tolist()],
+                    'head_z_interval': [st['head_min_z'], st['head_max_z']], 'head_max_cup_radius': radius,
                     'grasped': dict(self.grasped), 'spoon_held': bool(spoon_held), 'stir_turns': self.turns,
                     'park_dwell_s': dict(self.park)}
         return dict(jar_tilt_deg=tilt, mouth_over_glass=over, jar_upright_released=bool(jar_down), spoon_in_cup=in_cup,

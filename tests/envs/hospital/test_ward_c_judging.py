@@ -43,11 +43,12 @@ def test_episode_spec_is_the_same_at_every_difficulty(task_id):
     config = load_config()
     t_o = throughput.oracle_time("hospital", task_id)
     specs = [make_task(task_id, level, 4, config).spec for level in ("easy", "medium", "hard")]
-    assert {replace(spec, difficulty="any") for spec in specs} == {
+    assert {replace(spec, difficulty="any", max_time=specs[0].max_time) for spec in specs} == {
         replace(specs[0], difficulty="any")
     }
     spec = specs[0]
-    assert spec.max_time == pytest.approx(throughput.horizon(t_o)) == pytest.approx(5 * t_o)
+    assert spec.max_time == pytest.approx(throughput.horizon(t_o, easy_task=("hospital", task_id)))
+    assert specs[1].max_time == specs[2].max_time == pytest.approx(5 * t_o)
     assert spec.oracle_time == t_o and spec.num_items == Q[task_id]
     assert spec.cycle_time is None and spec.required_rate_per_min is None
     assert spec.orientation_tolerance == config["difficulty"]["medium"]["orientation_tolerance"]

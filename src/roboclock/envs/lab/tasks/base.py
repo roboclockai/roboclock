@@ -216,6 +216,20 @@ class ReactiveTask(LabTask):
         super().__init__(spec)
         self.start_tool_points = None
         self.pre_event_tool_drift = 0.0
+        self._early_contact_s = 0.0
+
+    def check_early_contact(self, obj, dt, *, actuated=False):
+        """Easy ignores a graze only if released before the signal, without grasp or actuation."""
+        if self.event_time is None:
+            self._early_contact_s = self._early_contact_s + dt if obj.robot_contact else 0.0
+            easy = self.spec.difficulty == "easy"
+            early_touch = obj.robot_contact and (not easy or self._early_contact_s >= 0.05 - 1e-9)
+            if actuated or (easy and obj.grasped) or early_touch:
+                self.violation("pre_event_action")
+        elif self._early_contact_s:
+            if obj.robot_contact:
+                self.violation("pre_event_action")
+            self._early_contact_s = 0.0
 
     def observe(self, state: PhysicalState, dt: float):
         # How far either tool point left its start pose before the cue. A policy (or the
@@ -339,7 +353,8 @@ class ThroughputTask(LabTask):
             self.end_reason = "all_done"
             self.event_log.append({"time": self.time, "type": "all_done"})
         elif self.valid_since is None and throughput.stalled(
-            self.time, self.last_job_time, self.oracle_time, steps=self.spec.num_samples
+            self.time, self.last_job_time, self.oracle_time, steps=self.spec.num_samples,
+            difficulty=self.spec.difficulty, task=("lab", self.task_id),
         ):  # no stall while a complete, valid scene is settling
             self.end_reason = "stall"
             self.event_log.append({"time": self.time, "type": "stall"})
@@ -437,6 +452,7 @@ class ThroughputTask(LabTask):
             physical,
             self.oracle_time,
             self.spec.difficulty,
+            task=("lab", self.task_id),
             t_q=self.completion_time,
             misplaced=misplaced,
         )

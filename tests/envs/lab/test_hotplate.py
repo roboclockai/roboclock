@@ -17,7 +17,7 @@ def lifted(task, **changes):
 
 @pytest.mark.parametrize(
     "difficulty,window,placement",
-    [("easy", 4.69, 20.32), ("medium", 2.63, 11.36), ("hard", 1.48, 6.35)],
+    [("easy", 9.0, 25.0), ("medium", 2.63, 11.36), ("hard", 1.48, 6.35)],
 )
 def test_hotplate_windows_and_task_name(difficulty, window, placement):
     task = make_task("B1", difficulty)

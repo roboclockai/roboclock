@@ -222,37 +222,273 @@ If the episode is waiting, press **Start** to begin. **Stop** cancels one side a
 cancels both. Turn **Pair** off to resume immediate controls. The keyboard still follows the
 arm selected with 1, 2 or 3 and keyboard motion pauses during Game moves.
 
-Use X, Y or Z to move by the chosen step
-along a world axis. Click the head or either wrist image to mark a pixel, set **Above** and press **Move here**
-on either arm to position the tool with its current orientation. The three views stay fixed.
+In **Sports A1 (chess)** both panels control WHITE. The task picker selects the right
+arm for keyboard and primitive actions when the episode loads. BLACK moves first.
+Its scripted controller reads ground-truth poses and contacts on the simulator side
+and drives the opposing robot. Wait for BLACK to press its clock and return home.
+Use WHITE’s right arm to move the indicated piece, press WHITE’s clock and return
+to the starting pose. The clock deadline starts at BLACK’s press.
+
+Each arm has a row of translation modes above its rotation controls.
+
+- **Point** is the default. Click **Move here** to reach the surface at the selected pixel.
+- **Plane** keeps the current tool height. Drag or click in a camera view and press **Move XY**.
+  The camera ray intersects a horizontal plane at tool height, so the XY destination can differ
+  from the surface under the selected pixel. Recheck the preview after lifting the tool.
+- **Height** holds XY. Drag the slider or pick a signed preset in millimetres, then press **Move Z**.
+  Each press applies the offset again. For example, try +10 mm to check a grip before lifting higher.
+- **Wrist** moves along the local axes drawn on the head image. WZ+ advances along the fingers
+  and WZ− retracts. The rotation frame is independent of the translation mode.
+
+The step buttons move immediately unless **Pair** is on. Hover over a step to preview it.
+In the head image, blue represents the left arm and green the right. The dashed arrows and
+XYZ deltas show geometric displacement in world coordinates. Actual motion depends on reach,
+contact and clearance. **Gap** is the measured finger opening. Translation speeds are capped
+at 6 cm/s for Fine, 25 cm/s for Normal and 40 cm/s for Fast.
+
+In **Point**, use X, Y or Z to move by the chosen step along a world axis. Click a camera image to select a pixel on a visible surface.
+Press **Move here** on either arm to target that point while keeping the tool orientation.
+**Above** defaults to 0 cm. Choose a larger value to offset the goal along world Z. The three views stay fixed.
 The target uses depth and camera pose from the clicked frame. It stays at that world position
-even if the wrist or object moves. Click again to update it. For a relative rotation, pick Roll (X),
-Pitch (Y) or Yaw (Z), drag the dial or select a signed preset, then press **Rotate**.
-Arrow keys adjust the focused dial by one degree. Rotation uses the current tool point
-and leaves the gripper unchanged even when a pixel is marked. Use **Open** and **Close**
+even if the wrist or object moves. Click again to update it.
+
+Choose a rotation frame independently for each arm.
+
+- **Wrist** (default) rotates around the tool point using the gripper's local axes at the
+  start of the motion. **Spin · Z** turns along the fingers.
+- **World** rotates around the tool point using a fixed world axis.
+- **Target** uses the world X, Y or Z axis through the clicked 3D point. The tool follows
+  an arc and turns with it. Pick a point on the intended axis. The **Above** setting only
+  affects **Move here**. In **Pair**, each press of **Rotate** saves that arm's pivot.
+  **Clear target** cancels pending target rotations.
+
+Pick an axis and drag the dial or select a signed preset, then press **Rotate**.
+Arrow keys adjust the focused dial by one degree. Looking toward the pivot from the
+positive end of the axis, positive angles are counterclockwise. All three modes leave
+the gripper opening unchanged. Use **Open** and **Close**
 to operate the fingers. **Stop** interrupts an active move. These controls reuse the motion
 controller and its logged calls. Switching modes changes the controls on screen.
 
-**Primitive** has a button for each manipulation primitive of `vision_llm_primitives` (move,
-grasp, place, press, push, pull, turn, move by, home, wait, stop), so a person or a GUI agent
-can act through primitives instead of keys: click any camera image to set the target point, pick
-the arm and the options, and click the primitive. The call runs through the same checks and
+**Primitive** offers Move to, Grasp, Place, Press, Push, Pull, Turn, Move by,
+Home, Open, Close, Wait and Stop. Click a camera image to set a target point,
+pick the arm and options, and click the primitive. The call runs through the same checks and
 closed-loop skills as a model's tool call, and its result is shown on the page and written to
 `TELEOP_LOG`. Pixel targets need `--depth`:
 
 ```bash
-TELEOP_PORT=8765 roboclock eval --env lab --policy roboclock.policies.teleop:make \
+roboclock eval --env lab --policy roboclock.policies.teleop:make \
   --task A1 --difficulty easy --seeds 1 --inference-latency zero --depth
 ```
+
+For a fixed knob, click its centre once and use **Turn** with the desired angle.
+The button keeps the displayed world point even when the wrist covers the original
+pixel. Click again if the knob moves. Changing the angle changes the next command.
+For a vertical knob use **top** with −90° to turn clockwise from above and +90° to
+reverse it. The sign stays under operator control.
+
+If a guarded top Turn stops more than 3 mm above the clicked surface, the
+gripper stays open. With automatic jaw orientation, Turn can back up to the
+approach pose and try one different grip. It centres the jaw sweep along the
+line between the arm bases to reduce front-to-back overhang. The target, arm,
+turn direction and requested angle stay fixed. An explicit yaw or tilt locks
+the grip. If the second approach is blocked, check the wrist view and re-aim.
+For household B3, use the right arm and click the middle knob's top centre
+after ignition. Check that the flame goes out after release. The reported hand
+angle alone cannot confirm that the knob reached its stop.
+
+With a target and no hinge, the browser's default **Turn** checks top and front
+approaches and symmetric jaw orientations. An explicit approach locks the axis.
+The planner tries the current joints, initial joints and joint-range midpoint as IK
+seeds. It checks approach, grip, rotation and withdrawal against the other arm and
+joint limits before moving. The result reports the chosen approach, jaw orientation,
+seed and predicted approach error. This checks reachability only. It cannot determine
+the physical axis of an unfamiliar knob or guarantee that the knob follows the hand.
+Turns without a target, hinge rotations, Game controls and model tool calls retain their
+existing behavior.
 
 ### Interactive task picker
 
 Start one persistent browser session from the project root in an Isaac Sim environment.
+The picker and fixed-task teleop sessions both default to port `8784`.
+Open `http://localhost:8784/` locally or `/proxy/8784/` through the workspace proxy.
+Set `TELEOP_PORT` to override the port.
 
 ```bash
-TELEOP_PORT=8766 ROBOCLOCK_CPU_THREADS=8 python -m roboclock.policies.teleop \
+ROBOCLOCK_CPU_THREADS=8 python -m roboclock.policies.teleop \
   --domain lab --task A1 --difficulty easy --seed 0
 ```
+
+**Easy** is the default for the interactive picker. Each attempt targets
+1× real time across all 60 tasks. The speed menu next to Game and Primitive
+allows a manual override for the current attempt. Set `TELEOP_SPEED` before
+launch to choose a different default. The measured speed may fall below the
+target when rendering or physics cannot keep up.
+
+**Observe through the cameras.** The page shows elapsed simulation time and the
+task's public instruction. It does not report live liquid volumes, internal
+deadlines or scoring cues. A tip below the instruction suggests what to watch
+in the wrist view. For a closer look, select **Primitive**, choose an arm and
+use **Move by** with small XYZ offsets. Check clearance after each step. For Lab A4, use
+the wrist view to read the meniscus against the burette marks and watch for
+a pale pink color in the flask. The camera's depth image is used internally
+to locate clicks. The target label shows the selected image pixel.
+
+The picker and benchmark share Easy, Medium and Hard. The former
+`--difficulty teleop_easy` spelling selects `easy` for compatibility.
+New interactive runs use `results/teleop/<domain>/` and browser recordings
+store `selection.difficulty=easy` for Easy. Existing recordings and results
+under `results/teleop/teleop_easy/` retain their original labels and scores.
+
+**Repeat an attempt** with **Try again (same seed)** after it ends. During
+play, **Give up** saves the attempt as abandoned and resets the same seed.
+Each new attempt starts with a fresh clock and its own recording.
+
+**Healthcare A3** in Easy has two beats six seconds apart. Hover
+during WAIT, press once on SQUEEZE, and let the bag refill. The visible
+green band lasts four seconds. Scoring allows half a second on each side
+for the full compression. Each beat requires exactly one full squeeze.
+The result records both `windows` and `scoring_windows`. Medium and Hard
+use four beats with two-second and one-second bands respectively, without
+additional tolerance.
+
+**Healthcare B1** in Easy allows repeated adjustments after LOW SpO2.
+Use Hover to approach, then Turn and check the float. The ball must stay
+in the green band for 0.5 continuous seconds within the 55-second response
+window. Leaving the band before then resets the hold. A pre-alarm nudge up
+to a quarter of a scale division (4.5°) is tolerated. A contact turn of more
+than 3° from the position just before the alarm is still required. Larger
+early turns invalidate timing for that attempt. Medium and Hard use a
+3° threshold. Historical scores are unchanged.
+
+### Shared Easy rules, revision 2026-12-16.4
+
+Easy evaluation rows and completed browser results record
+`easy_rules_revision=2026-12-16.4`. Group results by revision when comparing
+scores. Older Easy and Teleop Easy runs used different rules.
+
+On Easy, batch tasks allow the full Easy budget before a stall can end the
+episode. Lab C2 and C3 allow 18 and 20 seconds per sample respectively.
+Healthcare C1–C4 allow 120, 96, 192 and 192 seconds. Household C2 allows
+210 seconds. The episode limit is 1.25 times the budget. For comparisons
+across difficulty levels, use the selected difficulty's own run, especially
+when the physical model or schedule differs.
+
+* Lab A1, A2 and A4 allow another pour after an underfilled stop with robot
+  contact. The original volume bounds, contamination and overflow checks,
+  closing dwell and episode limit still apply.
+* Lab B4–B7 and Household B1 allow incidental contact shorter than 50 ms
+  that ends before the signal. Sustained contact, a pre-signal grasp on
+  Lab tasks, early actuation or closing the Household lever by more than
+  10% still invalidate the attempt.
+* Healthcare A1 preserves the entire green interval once the clamp opens
+  within the initial episode. B4 measures the first released, stable
+  instant if the connection stays stable for the full 0.2 seconds.
+* Household A1 checks the amount after the last pour and stable release
+  before stirring. In A3 the pancake must stay flipped throughout the
+  final release check.
+* Industry B1 allows up to 4.5° of pre-event displacement. After closure,
+  release the handle and keep the collected amount below the tray mark.
+
+* Household B1 allows about 20.15 seconds from the surge to failure with
+  the valve fully open at seed 0. Closing the valve reduces the inflow.
+  The overflow limit remains 500 mL.
+* Lab A3 allows up to 0.15 seconds of total misalignment per fraction.
+  The volume and contamination checks still use the liquid actually collected.
+* Healthcare A2 keeps the ten-second visible interval and accepts the
+  completed switch up to half a second on either side.
+* Healthcare B5 allows the open gripper to touch the trainer in its holder.
+  Wait for LOW BP before grasping, moving or pressing it. The three-second
+  hold and response limit still apply.
+* Household B2 increases rolling resistance in the middle of the incline.
+  It eases off near the bottom so unattended objects can still fall.
+* Sports B2 gives six seconds to hit the indicated pad after GO and five
+  more seconds from contact to return to guard.
+* Sports B3 gives twelve seconds to catch with both hands. The descent
+  speed is 9 mm/s. Finish the supported return and release within the
+  original 45-second episode limit.
+* Sports B5 accepts a strike within 2.5 seconds of the indicated beat.
+  The beats remain six seconds apart. Extra or wrong-drum hits still fail.
+
+**Sports short rounds** in Easy give WHITE one move and clock press
+in A1, followed by the return home. B1 shows one green mole and one red
+decoy. B2 asks for a single punch and return to guard. B4 requires one
+goal and one red-light stop. B5 cues two separate beats, one per drum.
+These five tasks record `sports_format=short-v1` in the evaluation row.
+A2 allows 20 seconds for the shot. C3 schedules six demands at 16-second intervals starting at 25 seconds.
+Historical recordings retain their own scores.
+
+The [60-task timing guide in Chinese](teleop-easy.csv) lists the current
+Easy limits, the scoring rules and checks performed. Examples use seed 0.
+The displayed count, order, target, or event timing may vary with the seed.
+To check the schedules and export offline scoring diagnostics for seeds 0–9,
+run the following command from the repository root in the RoboClock environment.
+
+```bash
+PYTHONPATH=src python scripts/teleop/audit_timing.py --seeds 10 --output /tmp/teleop-timing.csv
+```
+
+The audit checks the task configuration and timing arithmetic. It does not
+simulate contacts or measure human success rates.
+
+All domains and difficulty levels share the same **Primitive** controls.
+Clicking a camera locks the point from that frame, including the opening
+correction for **Place → into** in the head view. Re-select a moving object.
+
+**Grasp** tests the first 2 cm of the requested lift, then checks again at
+the final height. If the jaws narrow sharply or the hand barely rises, the
+arm holds its position and grip. **Compare wrist** shows the views after
+closing and lifting. A stable gap alone cannot confirm that the object
+followed the hand. Uncheck **Lift after grasp** for grip only.
+
+After a failed action, check the wrist view. **Lift ↑ 4 cm** raises the
+selected arm while preserving grip and the failed command. Use **Open** if
+needed, select the object again, adjust the arm or approach, then press
+**Retry**. A relative motion repeats from the current pose. No attempt is
+automatically abandoned or restarted.
+
+For a timed press, select the arm and click the object in **Head**.
+**Smart Target** looks for a broad, higher surface above a low depth hit.
+A teal circle shows the suggested point for default or top **Safe Hover**
+and **Press**. Uncheck **Smart Target** to use the red click. Other
+primitives and wrist clicks keep their original points.
+
+1. Set the height and grip, then click **Safe Hover**. The arm checks the
+   route, approaches under guard and checks the measured position. A guard
+   can detect an obstruction only after contact. Inspect the wrist view
+   before sending the next command.
+2. Click **Pick signal** and select a visible light in **Head**. Choose
+   **Change** for a change from the initial color, or **Green** or **Red**
+   for the next onset of that color. **Wait only** observes without moving.
+3. Set **Repeat on Signal ×** to 1–12 and click **Verified Press**. Each stroke checks the
+   measured approach, travel, lateral error and return. Check the visible
+   result yourself. A new stroke requires the light to clear and light up
+   again. For **Change**, it must first return close to the original color.
+   An obstruction or timeout stops the sequence. Retry uses the remaining count.
+
+The timeout applies separately to each cue in simulated seconds. The clock
+runs during the watch. A slow camera can miss a flash, and an obstruction
+can change the observed color. **Stop** cancels the watch or motion.
+Other actions run once. **Quick ↓** moves down the displayed distance at up
+to 0.45 m/s and holds there. Without a signal, actions start immediately.
+
+To pour, position the held container above its destination. Set the world
+axis and angle, then use **Pour −** or **Pour +** to tilt in place without
+changing grip. Watch the stream and use the opposite direction to tilt back.
+The pour controls ignore the selected point and hinge pivot.
+
+For a hinged object, click the pivot in any camera and press **Set pivot**.
+Click the handle, choose the world axis and signed angle, then press **Swing**.
+The button sends a standard **Turn** with the selected hinge. **Auto** uses
+vertical Z for **Swing**. Choose Y for a horizontal axis along world Y.
+Ordinary **Turn** ignores the saved pivot. **Clear pivot** keeps the selected
+handle. **Clear target** clears both points. Use **Game → Pair** for synchronized
+motions of both arms.
+
+After a targeted turn, **Compare turn** pairs wrist images from closing and
+before release with head-camera crops from before approach and after release
+when available. The signed angle describes hand motion. A large jaw gap
+change flags possible slip. Check the object marker or indicator to confirm
+the effect, since the wrist camera rotates with the hand.
 
 Use **Change task** above the instruction before starting or after finishing an attempt.
 Select the domain, task, difficulty and seed, then select **Load task**. The same tab
@@ -278,12 +514,24 @@ cameras, controls, target and feedback. Keep the tab in the foreground until **S
 appears. No audio, other tabs, desktop or browser dialogs are captured. Browser
 support for canvas capture and WebM/VP8 MediaRecorder is required.
 
-Each start creates a unique subdirectory in `web_result/` relative to the server
-working directory. Set `TELEOP_WEB_RESULT` to change the root. The directory contains
+New recordings are grouped by domain, task, result and UTC start date. For example,
+two attempts at Lab A2 might be stored in these directories.
+
+```text
+web_result/lab/A2/success/2026-12-16/20261216-100000-ep001-a1b2c3d4/
+web_result/lab/A2/failure/2026-12-16/20261216-100215-ep002-e5f60718/
+```
+
+The server writes each attempt under `.pending/` until it ends. Only a finished
+attempt with `joint_success=true` goes into `success/`. All other attempts go into
+`failure/`, including **Give up** (`outcome=gave_up`). Hover over **Saved** to
+see the folder relative to the recording root. Existing recordings stay in place.
+The root defaults to `web_result/` in the server working directory. Set
+`TELEOP_WEB_RESULT` to change it. The attempt directory contains
 `page.webm`, `actions.jsonl` (commands, click positions, key states, joint targets,
 tool poses and primitive results) and `result.json` (outcome and available scores).
-**Give up** saves the attempt as `gave_up`. A new recording starts only on the next
-**Start**. A disconnected tab can leave a `page.partial.webm` file. Refreshing during
+Click **Start** again to record another attempt.
+A disconnected tab can leave a `page.partial.webm` file. Refreshing during
 an attempt interrupts video recording. The server keeps logging the simulation.
 Videos are limited to 1 GiB per attempt. Raw API clients do not initiate page capture.
 
@@ -292,7 +540,7 @@ Videos are limited to 1 GiB per attempt. Raw API clients do not initiate page ca
 For a lighter preview, add `--teleop-realtime` to the teleop command for any built-in domain.
 
 ```bash
-ROBOCLOCK_CPU_THREADS=8 TELEOP_PORT=8766 roboclock eval --env lab \
+ROBOCLOCK_CPU_THREADS=8 roboclock eval --env lab \
   --policy roboclock.policies.teleop:make --teleop-realtime --task A1 \
   --difficulty easy --seeds 1 --inference-latency zero --depth
 ```
@@ -303,10 +551,64 @@ poses to USD before each camera sample instead of on every tick. Reflections, in
 diffuse lighting, ambient occlusion and anti-aliasing are disabled. These changes affect
 observations, so keep preview results separate from benchmark runs.
 
-The header shows achieved simulation speed. At 1× the camera target defaults to 5 fps.
-Use the Camera menu to select 1, 2, 5 or 10 fps while running, or set the initial rate
-with `TELEOP_FPS`. Lower the camera rate if the clock falls behind. Actual speed depends
-on the task and machine load. Omit the preview flag for the original camera and timing defaults.
+The header shows achieved simulation speed. **Auto** estimates the time spent on control,
+physics and camera capture each episode. It targets up to 10 frames per wall second
+and reduces the rate under load. The number beside Auto shows the measured frame rate.
+Use the Camera menu to fix the rate at 1, 2, 5 or 10 fps at 1×, or set
+`TELEOP_FPS=auto` or a numeric rate before launch. Physics alone can exceed the
+20 ms control budget. Omit the preview flag for the original camera and timing defaults.
+
+To compare tasks under a fixed camera load, run the following in the Isaac environment.
+
+```bash
+python scripts/teleop/profile_tasks.py lab hospital household industry sports \
+  --seconds 10 --fps 2 --output /tmp/preview.jsonl
+```
+
+Use `--tasks A1 B2` to limit a domain. Each appended JSON row measures an easy
+episode at seed 0 by default. After warmup, the arms hold their initial joint targets.
+The script samples three cameras and encodes JPEGs twice per simulated second at
+`--fps 2`. The unpaced simulation-to-wall ratio (`rtf`) excludes reset, browser
+transport, recording and operator commands. Values above 1 indicate headroom.
+Active manipulation, contacts and GPU sharing can change these timings.
+
+To measure the interactive controller with the Auto camera and a 1× clock target,
+replace `--fps 2` with `--paced`. The script runs the controller and JPEG publisher
+offline, warms up for one simulated second, then reports measured `stream_fps`
+and `rtf`. The profiling script uses Easy by default.
+
+Household preview loads the static kitchen as a USD instance. The island, hands,
+appliances and other task objects remain outside that instance. It omits the
+background refrigerator's door-light graph. B2 and C3 read body and contact data
+in batches at every physics tick. The interactive C2 kitchen omits distant
+decor outside the workspace while retaining the island and rear cabinets.
+
+**Household C2** starts at 1× in **Easy**. The Easy model estimates
+flow at 50 Hz from bottle tilt and remaining volume. The stream follows the
+moving mouth under gravity. It must cross a glass rim from above to fill it.
+The level rises with the captured volume, and bottle and glass masses change
+during the pour. Aim just short of the centre and tip back before reaching the
+line to allow for liquid still in flight. Use 0.5× or 0.25× for finer control.
+
+Easy uses two cylinders per bottle and twelve wall panels per glass for
+contact. This approximation omits sloshing, splashes and collisions between
+the stream and other objects. Medium and Hard use the PhysX particle
+simulation and measure container volumes from particle positions at 50 Hz.
+Replaying the same joint commands can give a different fill across levels.
+
+Use the following commands to compare fixed sampling with the 1× Auto controller
+across all ten Household tasks. The output files accumulate results across runs.
+
+```bash
+python scripts/teleop/profile_tasks.py household --seconds 2 --fps 2 --output /tmp/home-fixed.jsonl
+python scripts/teleop/profile_tasks.py household --seconds 5 --paced --output /tmp/home-auto.jsonl
+```
+
+Industry C2 and C4 use the same collision hull partitions for interactive
+and benchmark Easy. Medium and Hard previews use fewer partitions, which can
+change individual contact forces. Sports A1 uses up to 12 position and
+4 velocity solver iterations on Easy in both entry points. Medium and Hard
+retain the original solver.
 
 ## Robot rig
 

@@ -29,7 +29,7 @@ def make_workdir(scene_dir=None):
     return Path(tempfile.mkdtemp(prefix=f"{prefix}{os.getpid()}-", dir=base))
 
 
-def build_initial_scene(task_id, root):
+def build_initial_scene(task_id, root, *, realtime=False):
     """Write ``root/<task_id>/initial_scene.usda`` and ``initial_state.json``; return the scene."""
     from roboclock.envs.household.x5 import build
     from roboclock.envs.household.x5 import scene_lib as L
@@ -37,7 +37,7 @@ def build_initial_scene(task_id, root):
     saved = L.OUTPUT, L.SCENE_DIR
     try:
         L.OUTPUT = Path(root)  # build() writes L.OUTPUT/<task>/
-        build.build(task_id)
+        build.build(task_id, realtime=realtime)
     finally:
         # build() leaves SCENE_DIR at its folder; the physics overlay (another folder) must
         # write absolute asset paths.

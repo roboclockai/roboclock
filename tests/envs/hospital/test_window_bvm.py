@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from roboclock import practice
 from roboclock.envs.hospital.bedside import window_bvm as wb
 from roboclock.envs.hospital.config import load_config
 from roboclock.envs.hospital.layout import make_layout
@@ -55,22 +56,71 @@ def test_a3_is_the_ventilation_task():
 
 
 @pytest.mark.parametrize("seed", range(10))
-def test_four_breaths_six_seconds_apart_on_beats_shared_by_every_level(seed):
+def test_breaths_six_seconds_apart_on_shared_initial_beats(seed):
     config = load_config()
     tasks = [make_task("A3", level, seed, config) for level in LEVELS]
-    assert len({task.beats for task in tasks}) <= 1 or np.allclose(
-        [task.beats for task in tasks], tasks[0].beats
-    )
+    assert all(np.allclose(t.beats, tasks[-1].beats[:len(t.beats)]) for t in tasks)
     widths = [task.windows[0][1] - task.windows[0][0] for task in tasks]
-    assert widths == pytest.approx([3.0, 2.0, 1.0])
+    assert widths == pytest.approx([4.0, 2.0, 1.0])
     for task in tasks:
-        assert len(task.windows) == 4 and task.period == pytest.approx(6.0)
+        assert len(task.windows) == (2 if task.spec.difficulty == "easy" else 4) and task.period == pytest.approx(6.0)
         assert np.allclose(np.diff(task.beats), 6.0)
         assert 7.0 <= task.beats[0] <= 9.0
         assert all(end - start == pytest.approx(widths[tasks.index(task)]) for start, end in task.windows)
         assert task.spec.max_time == pytest.approx(task.windows[-1][1] + 2.0)
         # 10 breaths per minute; consecutive windows never touch.
         assert all(b[0] > a[1] for a, b in zip(task.windows, task.windows[1:]))
+
+
+def test_practice_shortens_only_easy_and_keeps_the_monitor_band():
+    original, _ = episode("easy")
+    with practice.session("hospital", "A3"):
+        task, _ = episode("easy")
+        assert task.spec.num_items == task.layout.info["window_bvm"]["breaths"] == 2
+        assert np.allclose(task.beats, original.beats[:2])
+        assert task.band() == pytest.approx((1, 5))
+        assert task.spec.max_time == pytest.approx(task.windows[-1][1] + 2.0)
+        assert "Deliver 2 breaths" in task.gen_instruction()
+        assert "0.5 s" in task.gen_instruction() and len(task.gen_instruction()) <= 512
+        for level in ("medium", "hard"):
+            other, _ = episode(level)
+            assert len(other.windows) == 4 and other.spec.window_grace == 0
+    assert episode("easy")[0].spec == original.spec
+    for i, (start, end) in enumerate(task.windows):
+        for edge in (start - 0.5, end + 0.5):
+            task.time = edge
+            assert wb.display_state(task)[1] == "wait"
+            assert task.current_window(scoring=True) == i
+        assert task.current_window(start - 0.501, scoring=True) is None
+        assert task.current_window(end + 0.501, scoring=True) is None
+        task.time = start
+        assert wb.display_state(task)[1] == "due"
+
+
+def test_practice_recorded_sequence_and_late_edge_are_accepted():
+    with practice.session("hospital", "A3"):
+        recorded = run("easy", squeezes=[6.244, 12.744])
+        assert recorded.joint_success and not recorded.missed
+        assert recorded.time < 18.504  # the old third press is outside the short episode
+        late = run("easy", squeezes=[end + 0.49 for _, end in recorded.windows])
+        assert late.joint_success and not late.missed
+        assert late.settled_time >= late.breath_times[-1]
+
+
+def test_practice_still_rejects_early_extra_missing_and_partial_squeezes():
+    with practice.session("hospital", "A3"):
+        probe, _ = episode("easy")
+        first, second = probe.beats
+        for times, violation in [
+            ([first - 2.51, second], "early_breath"),
+            ([first, first + 1, second], "extra_breath"),
+            ([first], "missed_window"),
+            ([first, second + 2.51], "missed_window"),
+        ]:
+            failed = run("easy", squeezes=times)
+            assert violation in failed.violations and not failed.joint_success
+        partial = run("easy", squeezes=probe.beats, depth=0.004)
+        assert not partial.breath_times and not partial.joint_success
 
 
 def test_rhythm_config_is_validated():
@@ -92,9 +142,13 @@ def test_rhythm_config_is_validated():
 
 
 def test_instruction_states_the_rate_the_count_and_the_band_width():
-    for level, width in zip(LEVELS, ("3", "2", "1")):
+    for level, width in zip(LEVELS, ("4", "2", "1")):
         text = make_task("A3", level, 0, load_config()).gen_instruction()
-        assert "10 breaths per minute" in text and "every 6 seconds" in text
+        assert "every 6 seconds" in text
+        if level == "easy":
+            assert "Deliver 2 breaths" in text and "band lasts 4 seconds" in text and "0.5 s" in text
+            continue
+        assert "10 breaths per minute" in text
         assert "Deliver 4 breaths" in text and f"{width} seconds wide" in text
         assert len(text) <= 512
 
@@ -134,7 +188,7 @@ def test_a_squeeze_on_every_beat_succeeds(level):
     task = run(level, squeezes=[beat - 0.01 for beat in probe.beats])
     assert task.physical_success and task.temporal_success and task.joint_success
     m = task.metrics()
-    assert m["rhythm_outcome"] == "in_rhythm" and m["breaths_in_window"] == 4
+    assert m["rhythm_outcome"] == "in_rhythm" and m["breaths_in_window"] == len(probe.beats)
     assert np.allclose(m["breath_intervals"], 6.0, atol=2 * DT)
     assert max(abs(e) for e in m["beat_errors"]) < 0.02
     assert task.time == pytest.approx(task.breath_times[-1] + task.hold_after, abs=2 * DT)
@@ -163,7 +217,7 @@ def test_an_extra_squeeze_between_or_inside_served_windows_fails_the_timing():
     probe, _ = episode("easy")
     between = run("easy", squeezes=[*probe.beats, probe.beats[0] + 3.0])
     assert between.physical_success and not between.temporal_success
-    assert between.violations == ["early_breath"] and len(between.breath_times) == 5
+    assert between.violations == ["early_breath"] and len(between.breath_times) == len(probe.beats) + 1
     inside = run("easy", squeezes=[*probe.beats, probe.beats[0] + 0.9], hold=0.2)
     assert not inside.temporal_success and inside.violations == ["extra_breath"]
 
@@ -454,3 +508,10 @@ def test_models_are_installed_with_cc_by_credits():
         assert info is not None, name
         assert info["license"] == "CC-BY-4.0" and info["source"].startswith("https://sketchfab.com/")
         assert info["author"] and len(info["source_glb_sha256"]) == 64
+
+
+def test_easy_allows_the_recorded_timing_but_requires_both_full_presses():
+    times = [6.244, 12.744, 18.504, 27.584]
+    assert run("easy", squeezes=times).joint_success
+    assert not run("easy", squeezes=times[:1]).joint_success
+    assert not run("medium", squeezes=times).joint_success

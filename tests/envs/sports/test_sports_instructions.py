@@ -72,8 +72,15 @@ def test_the_turn_stays_until_the_arm_is_back_and_the_dwell_is_over(since_press,
     assert a.retire["lifted"]
 
 
-def test_the_last_return_ends_the_episode_after_the_post_roll():
-    a, began, _ = handoff_adapter(since_press=3.0, joint_error=0.0, turn_index=3)
+@pytest.mark.parametrize("short", [False, True])
+def test_the_last_return_ends_the_episode_after_the_post_roll(short):
+    from roboclock import practice
+
+    with practice.session("sports", "A1", enabled=short):
+        sequence = make_task("A1", "easy" if short else "medium").native_config["duel"]["moves"]
+    assert len(sequence) == (2 if short else 4)
+    a, began, _ = handoff_adapter(since_press=3.0, joint_error=0.0, turn_index=len(sequence) - 1)
+    a.t.sequence = sequence
     a.handoff("white")
     assert a.t.done and not began and a.end_time == pytest.approx(20.0 + chess_adapter.END_POST_ROLL)
 
@@ -136,10 +143,15 @@ def test_boxing_states_where_guard_is(level):
 
     task = make_task("B2", level, 1)
     w, instruction = task.native_config["workflow"], task.gen_instruction()
-    assert f"within {w['cue_response']:g} s of each GO cue, once per cue" in instruction
+    if level == "easy":
+        assert "One punch" in instruction and "within 6 s" in instruction
+    else:
+        assert f"within {w['cue_response']:g} s of each GO cue, once per cue" in instruction
     assert f"to guard within {w['guard_deadline']:g} s" in instruction
     assert "x 0.35, y +/-0.23 (left +), z 1.06 m" in instruction
-    for radius in (arena.GUARD_RETURN, arena.GUARD_HOLD, arena.GUARD_OTHER):
+    if level != "easy":
+        assert f"within {arena.GUARD_HOLD * 100:g} cm of" in instruction
+    for radius in (arena.GUARD_RETURN, arena.GUARD_OTHER):
         assert f"within {radius * 100:g} cm of" in instruction
 
 

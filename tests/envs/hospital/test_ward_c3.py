@@ -53,12 +53,12 @@ def pocket_for(task, name, *, matching=True):
     return next(p for p, d in info["pocket_drug"].items() if (d == drug) == matching)
 
 
-def test_registry_builds_ward_task_with_one_horizon():
+def test_registry_builds_ward_task_with_level_horizon():
     config = load_config()
     for level in ("easy", "medium", "hard"):
         task = make_task("C3", level, 1, config)
         assert isinstance(task, CrashCartVials) and task.task_id == "C3"
-        assert task.spec.max_time == pytest.approx(5 * throughput.oracle_time("hospital", "C3"))
+        assert task.spec.max_time == pytest.approx(240 if level == "easy" else 5 * throughput.oracle_time("hospital", "C3"))
         assert task.jobs_required == task.spec.num_items == 12
         assert task.spec.orientation_tolerance == config["difficulty"]["medium"]["orientation_tolerance"]
         layout = make_layout(task, config)

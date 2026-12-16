@@ -94,6 +94,7 @@ class HospitalBackend(IsaacBackend):
         self.indicators = {}
         self.zone_prims = {}
         self.timer_bars = {}
+        self._indicator_colors = {}
 
     # --- scene construction --------------------------------------------------------------
 
@@ -113,6 +114,7 @@ class HospitalBackend(IsaacBackend):
         self.objects, self.target_parts, self.supports = {}, {}, {}
         self.indicators, self.zone_prims, self.kinematic_targets = {}, {}, {}
         self.timer_bars = {}
+        self._indicator_colors = {}
         self.layout = make_layout(task, self.config, self.catalog)
         task.bind(self.layout, self.config["sim"]["placement_dwell"])
         self.task = task
@@ -438,6 +440,10 @@ class HospitalBackend(IsaacBackend):
                     frames[depth_key] = np.zeros((height, width), dtype=np.float32)
         else:
             if self.preview.enabled:
+                if self.task.task_id == "A2":
+                    from roboclock.envs.hospital.bedside.window_bags import apply_visuals
+
+                    apply_visuals(self, self.task)
                 self.preview.render()
             else:
                 self.capture_camera(subframes)
@@ -946,14 +952,18 @@ class HospitalBackend(IsaacBackend):
             if entry is not None:
                 from pxr import Gf
 
-                color = Gf.Vec3f(*[float(v) for v in command.value])
+                rgb = tuple(float(v) for v in command.value)
+                if self._indicator_colors.get(command.name) == rgb:
+                    return
+                self._indicator_colors[command.name] = rgb
+                color = Gf.Vec3f(*rgb)
                 shader = entry[1]
                 shader.GetInput("diffuse_color_constant").Set(color)
                 shader.GetInput("emissive_color").Set(color)
                 entry[2].GetColorAttr().Set(color)
                 dial = self.timer_bars.get(command.name)
                 if dial is not None:
-                    dial.state(tuple(float(v) for v in command.value))
+                    dial.state(rgb)
         elif command.kind == "timer":
             bar = self.timer_bars.get(command.name)
             if bar is not None:

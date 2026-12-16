@@ -100,12 +100,11 @@ def test_bleeding_start_is_seeded_and_the_same_at_every_level():
 def test_limits_shrink_with_difficulty_and_never_fall_below_one_second():
     limits = [make_task("B6", level, 0).spec.response_limit for level in ("easy", "medium", "hard")]
     assert limits[0] > limits[1] > limits[2] >= 1.0
-    assert limits[1] == pytest.approx(np.sqrt(limits[0] * limits[2]), abs=0.01)
+    assert limits[1] == pytest.approx(11.43)
 
 
-def test_easy_limit_is_the_documented_application_time():
-    # Experienced providers: CAT on a thigh bleeding trainer in 24 +- 4 s (Lechner et al. 2024).
-    assert make_task("B6", "easy", 0).spec.response_limit == pytest.approx(24.0)
+def test_easy_limit_includes_interactive_response_time():
+    assert make_task("B6", "easy", 0).spec.response_limit == pytest.approx(32.0)
 
 
 def test_instruction_names_the_limit_and_fits_the_prompt_budget(task):

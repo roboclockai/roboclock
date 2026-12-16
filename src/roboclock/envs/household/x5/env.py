@@ -116,7 +116,9 @@ class HouseholdX5Env(BenchmarkEnv):
         if self._workdir is None:
             self._workdir = make_workdir(self.config["scene"]["scene_dir"])
         if task_id not in self._initial:
-            self._initial[task_id] = build_initial_scene(task_id, self._workdir)
+            self._initial[task_id] = build_initial_scene(
+                task_id, self._workdir, realtime=self.config["sim"].get("teleop_realtime", False)
+            )
         return self._initial[task_id]
 
     # ----------------------------------------------------------------- gym API

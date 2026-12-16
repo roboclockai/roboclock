@@ -152,6 +152,7 @@ class RigCameras:
 
     def __init__(self, backend):
         self.backend = backend
+        self.pending_visuals = {}
         self.sync_settings = None
         self.realtime = backend.config["sim"].get("teleop_realtime", False)
         self.no_render = bool(backend.config["sim"].get("no_render", False))
@@ -243,10 +244,13 @@ class RigCameras:
             if self.realtime:
                 import omni.physx
 
+                for command in self.pending_visuals.values():
+                    self.backend._apply_command(command)
+                self.pending_visuals.clear()
                 omni.physx.get_physx_interface().update_transformations(False, True)
-                self.backend.world.render()
-            else:
-                self.backend.capture_camera(1)
+            # A single World.render() can leave the camera annotators on an old
+            # frame. Wait for all views at this pose without advancing physics.
+            self.backend.capture_camera(1)
             self.frames = self.grab(depth)
             self.frame_time = time
         elif depth and "depth" not in self.frames:

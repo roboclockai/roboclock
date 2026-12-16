@@ -35,6 +35,7 @@ simulator advance in lockstep, so simulator cost only adds wall-clock time. See
 ``_run_streaming``.
 """
 
+from roboclock import practice
 import itertools
 import json
 import math
@@ -95,7 +96,7 @@ def episode_plan(
         {
             "environment": environment,
             "task_id": task,
-            "difficulty": difficulty,
+            "difficulty": practice.canonical_difficulty(difficulty),
             "seed": seed,
             "control_delay": delay,
             "inference_budget_s": budget_of.get(delay),
@@ -493,6 +494,8 @@ def evaluate(
                     termination_reason=row.get("termination_reason")
                     or ("task_or_drop" if env.task.terminated else "time_budget"),
                 )
+                if row.get("difficulty") == "easy":
+                    row["easy_rules_revision"] = practice.REVISION
                 row["events"] = env.task.event_log
                 row["instruction"] = env.task.gen_instruction()
                 # The environments step until time >= max_time, so a horizon that is not a whole number of

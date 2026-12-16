@@ -90,6 +90,12 @@ def jaws_open(jaws_by_side, sides):
     return all(min(jaws_by_side[side]) > RELEASED_JAW_M for side in sides)
 
 
+def normal_impulse(sample):
+    """Project PhysX Float3 values without constructing two NumPy arrays per point."""
+    impulse, normal = sample.impulse, sample.normal
+    return abs(impulse[0] * normal[0] + impulse[1] * normal[1] + impulse[2] * normal[2])
+
+
 class ContactBook:
     def __init__(self, world, product_paths, watched_prefixes=(), *, record_points=False):
         import omni.physx
@@ -101,7 +107,11 @@ class ContactBook:
         self.minimum_events = {}
         self.interarm_events = {}
         self.physics_hz = 1.0 / float(world.get_physics_dt())
+        from . import rig
+
+        preview = rig.configure()["realtime"]
         cache = {}
+        patches = {}
 
         def path(value):
             key = int(value)
@@ -111,22 +121,28 @@ class ContactBook:
 
         def contact(headers, data):
             for h in headers:
-                actors = [path(h.actor0), path(h.actor1)]
-                colliders = [path(h.collider0), path(h.collider1)]
-                key = " | ".join(sorted(actors))
-                scored = any(p in actors for p in product_paths)
-                arm = next((p for p in actors if p.startswith("/World/ARX/")), None)
-                if not (
-                    scored or arm or any(a.startswith(tuple(watched_prefixes)) for a in actors)
-                ):
+                # Actor and collider identities are stable for this scene. A stack of
+                # cartons can generate hundreds of reports for the same pairs per tick.
+                ids = (h.actor0, h.actor1, h.collider0, h.collider1)
+                if ids not in patches:
+                    actors = [path(h.actor0), path(h.actor1)]
+                    colliders = [path(h.collider0), path(h.collider1)]
+                    key = " | ".join(sorted(actors))
+                    scored = any(p in actors for p in product_paths)
+                    arm = next((p for p in actors if p.startswith("/World/ARX/")), None)
+                    patch = " | ".join(sorted(colliders))
+                    interarm = (any(a.startswith('/World/ARX/left/') for a in actors)
+                                and any(a.startswith('/World/ARX/right/') for a in actors))
+                    watched = scored or arm or any(a.startswith(tuple(watched_prefixes)) for a in actors)
+                    patches[ids] = (actors, colliders, key, scored, arm, patch, interarm) if watched else None
+                info = patches[ids]
+                if info is None:
                     continue
-                patch = " | ".join(sorted(colliders))
+                actors, colliders, key, scored, arm, patch, interarm = info
                 self.active[patch] = dict(
                     actors=actors, active=h.type != ContactEventType.CONTACT_LOST
                 )
                 # Do not hide zero-impulse inter-arm contact behind the force gate.
-                interarm = (any(a.startswith('/World/ARX/left/') for a in actors)
-                            and any(a.startswith('/World/ARX/right/') for a in actors))
                 if interarm and h.type != ContactEventType.CONTACT_LOST:
                     self.interarm_events.setdefault(patch, dict(time_s=float(world.current_time),
                         actors=actors, colliders=colliders, force_threshold_applied=False))
@@ -134,7 +150,8 @@ class ContactBook:
                 samples = []
                 for i in range(h.contact_data_offset, h.contact_data_offset + h.num_contact_data):
                     d = data[i]
-                    impulse = abs(float(np.dot(np.asarray(d.impulse), np.asarray(d.normal))))
+                    impulse = (normal_impulse(d) if preview else
+                               abs(float(np.dot(np.asarray(d.impulse), np.asarray(d.normal)))))
                     force += impulse * self.physics_hz
                     if impulse > 1e-8:
                         separation = float(d.separation)
@@ -166,7 +183,8 @@ class ContactBook:
                     previous["points"].extend(samples)
                 if force < 1e-6:
                     continue
-                self.pairs.setdefault(key, float(world.current_time))
+                if key not in self.pairs:
+                    self.pairs[key] = float(world.current_time)
                 self.interval[key] = self.interval.get(key, 0.0) + force
                 finger = arm and arm.endswith(("/link7", "/link8"))
                 if arm and not (scored and finger):

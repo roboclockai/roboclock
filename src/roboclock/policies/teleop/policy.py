@@ -2,11 +2,9 @@
 
 Each control step `act` reads the keys the browser holds, moves the selected arm's tool-point
 target in the world frame, solves the arm's joints for it (pure-Python kinematics, calibrated
-from the first observation like the move_eef agent) and returns the joint targets. Camera
-frames go to the browser every TELEOP_SPEED / TELEOP_FPS seconds of simulation time (TELEOP_FPS
-frames per wall second when the simulator keeps pace); reading them renders that observation, and
-rendering the rig's three cameras costs about 115 ms on an L40S (household A1), against about
-22 ms of physics per control step.
+from the first observation like the move_eef agent) and returns the joint targets. In interactive preview the camera
+interval adapts to measured physics and rendering cost. A numeric TELEOP_FPS fixes the
+interval at TELEOP_SPEED / TELEOP_FPS simulated seconds.
 
 Pacing. The operator's thinking time must not leave the task clock unfair, so the policy
 reports zero inference latency and paces the simulation itself:
@@ -21,9 +19,9 @@ Primitives. The page also has a button per manipulation primitive of
 roboclock.policies.vision_llm_primitives (move, grasp, place, press, push, pull, turn, home,
 wait, ...). A click sends ``{"command": "primitive", "name": ..., "args": {...}}``; the call is
 checked like a model's tool call and played out by the same closed-loop skills, one control
-step per `act`, while the keys are ignored. A pixel target is a click on the head image
-(0..1000 in both axes) and is lifted to a world point through the head depth of the frame the
-page was showing, so pixel targets need ``--depth``. "stop" abandons the running primitive and
+step per `act`, while the keys are ignored. A click in any camera is resolved using the
+displayed frame and retained as a world point. A separate head pixel can trigger an
+action on a visible colour change. Picking a 3D point needs ``--depth``. "stop" abandons the running primitive and
 the arms hold where they are. The call, its result and its start and end on the task clock go
 to the page and to the TELEOP_LOG.
 
@@ -31,10 +29,12 @@ Run with ``roboclock eval ... --policy roboclock.policies.teleop:make`` (add ``-
 pixel targets).
 """
 
+from roboclock import practice
 import copy
 import json
 import math
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -45,12 +45,14 @@ from roboclock.envs import robodojo_rig
 from roboclock.envs.lab.robot import ARM_DOF, DOF, JOINT_HIGH, JOINT_LOW
 from roboclock.envs.rates import CONTROL_DT, CONTROL_HZ
 from roboclock.evaluation.evaluator import RestartEpisode
-from roboclock.policies.teleop.picker import SwitchTask
+from roboclock.policies.teleop.picker import SwitchTask, hospital_feedback, observation_hint
 from roboclock.policies.teleop.server import get_server
+from roboclock.policies.teleop.pacing import FrameBudget
+from roboclock.policies.teleop.assist import AssistedSkills, check_assist
 from roboclock.policies.vision_llm import USD_TO_OPTICAL, rig_camera
 from roboclock.policies.vision_llm_primitives.geometry import arm_capsules, capsules_gap
 from roboclock.policies.vision_llm_primitives.settings import OPEN_WIDTH, opening_range
-from roboclock.policies.vision_llm_primitives.skills import Failed, Skills
+from roboclock.policies.vision_llm_primitives.skills import Failed
 from roboclock.policies.vision_llm_primitives.tools import SPEC, check_call, describe
 from roboclock.policies.x5_kinematics import X5Kinematics, pose_matrix
 
@@ -89,11 +91,13 @@ def env_float(name, default):
 
 
 class TeleopPolicy:
-    def __init__(self, *, realtime=False):
-        self.server = get_server(int(os.environ.get("TELEOP_PORT", "8765")))
+    def __init__(self, *, realtime=False, server=None):
+        self.server = server if server is not None else get_server()
         self.realtime = realtime
-        self.fps = env_float("TELEOP_FPS", 5.0 if realtime else 10.0)
-        self.speed = env_float("TELEOP_SPEED", 1.0)
+        automatic = os.getenv("TELEOP_FPS", "auto").lower() == "auto"
+        self.auto_fps = realtime and automatic
+        self.fps = (5.0 if realtime else 10.0) if automatic else env_float("TELEOP_FPS", 10.0)
+        self.default_speed = self.speed = env_float("TELEOP_SPEED", practice.rate())
         self.linear_speed = env_float("TELEOP_LINEAR", 0.12)  # m/s, tool point
         self.angular_speed = env_float("TELEOP_ANGULAR", 0.8)  # rad/s
         self.fine_scale = env_float("TELEOP_FINE", 0.25)  # Shift held
@@ -125,6 +129,7 @@ class TeleopPolicy:
         _EPISODES += 1
         self.server.pop_commands()  # clicks from the previous attempt do not carry over
         self.episode = _EPISODES
+        self.speed = self.default_speed
         joints = np.asarray(observation["joint_positions"], dtype=float)
         measured = np.asarray(observation["ee_pose"], dtype=float)
         self.arms = [
@@ -145,13 +150,21 @@ class TeleopPolicy:
         self.fingers = [float(joints[DOF * i + ARM_DOF]) for i in range(2)]
         self.gripper_goal = list(self.fingers)
         self.homing = [False, False]
-        self.selected = (0,)
+        selection = self.server.status.get("selection") or {}
+        chess = selection.get("domain") == "sports" and selection.get("task") == "A1"
+        self.selected = (1,) if chess else (0,)
         camera = rig_camera(self.arms[0].base, self.arms[1].base)
-        self.skills = Skills(
+        self.skills = AssistedSkills(
             self.arms, camera, joints, float(CONTROL_HZ), self.finger_min, self.sam3_url, self.open_width / 2
         )
         self.game = {}  # arm index -> (log entry, independent motion generator, fresh)
         self.active = None  # the running primitive: (entry for the page, its skill generator, not yet stepped)
+        self.request = None
+        self.retry = None
+        self.contact_job = self.contact_plan = None
+        self.server.publish_status(contact_preview=None)
+        self.server.rim_radius = self.skills.settings["rim_radius"]
+        self.server.publish_grip_review(None)
         self.view = None  # the head view the page was last sent: what a clicked pixel refers to
         self.observation = observation
         self.primitives, self.history = 0, []
@@ -161,7 +174,9 @@ class TeleopPolicy:
         self.step_until = None
         self.last_time = None
         self.last_frame = -math.inf
+        self.last_clock = -math.inf
         self.pace = None  # (wall, sim) the pace is measured from
+        self.budget = FrameBudget()
         self.ratio = None  # achieved simulated seconds per wall second
         self.ratio_mark = None
         self.log = None
@@ -173,8 +188,12 @@ class TeleopPolicy:
         self.server.publish_status(
             episode=self.episode, instruction=self.instruction, sim_time=self._now(observation),
             state="waiting", speed=self.speed, selected=self._selected_name(), achieved=None,
-            gripper=self._gripper_names(), primitive=None, history=[], moving=[],
-            depth="depth" in observation, realtime=self.realtime, camera_fps=self.fps,
+            gripper=self._gripper_names(), primitive=None, history=[], moving=[], rotation_frames=True,
+            busy=False, watching=False, progress=None, retry=None,
+            realtime=self.realtime, camera_fps="auto" if self.auto_fps else self.fps, stream_fps=None,
+            observation_hint=observation_hint(selection or self.server.fixed_task or {})
+            if "depth" in observation else "Use the wrist views to check alignment.",
+            result=None,
         )
         print(f"[teleop] episode {self.episode} ready; press Enter in the browser to start", flush=True)
 
@@ -206,6 +225,8 @@ class TeleopPolicy:
             )
         self._publish(observation, now)
         self._pace(now)
+        if self.auto_fps and not self.frozen:
+            self.budget.previous = (now, time.monotonic())
         return action
 
     def _move(self, keys, dt):
@@ -268,14 +289,49 @@ class TeleopPolicy:
                 if name in ("open", "close"):
                     pending[i] = (name, {"arm": side})
                     continue
+                frame = "world"
+                if name == "plane":
+                    # A 2D destination always uses the arm height at execution, even for a staged pair.
+                    xy = args.get("xy") if isinstance(args, dict) else None
+                    if not isinstance(xy, list) or len(xy) != 2:
+                        raise ValueError("Plane needs two world coordinates.")
+                    height = float(self.observation["ee_pose"][7 * i + 2])
+                    name, args = "move", {"to": {"xyz": [*xy, height]}, "height": 0.0}
+                if name == "move_by" and isinstance(args, dict):
+                    args = dict(args)
+                    frame = args.pop("frame", "world")
+                    if frame not in ("world", "wrist"):
+                        raise ValueError("Unknown translation frame.")
+                if name == "turn" and isinstance(args, dict):
+                    args = dict(args)
+                    frame = args.pop("frame", "world")
+                    if frame not in ("world", "wrist", "target"):
+                        raise ValueError("Unknown rotation frame.")
                 allowed = {"move": {"to", "height"}, "move_by": {"by"}, "turn": {"angle", "hinge"}}
                 if name not in allowed or not isinstance(args, dict) or set(args) != allowed[name]:
                     raise ValueError("Expected a Game move, step or rotation.")
                 if name == "move":
                     args = {**args, "approach": "keep"}
-                if name == "turn" and (not isinstance(args["hinge"], dict) or set(args["hinge"]) != {"axis"}):
-                    raise ValueError("Game rotates about the tool point.")
-                pending[i] = (name, check_call(name, {**args, "arm": side}, self.open_width))
+                if name in ("move", "move_by") and "speed" in move:
+                    args = {**args, "speed": move["speed"]}
+                checked = check_call(name, {**args, "arm": side}, self.open_width)
+                if name == "move_by" and frame == "wrist":
+                    rotation = self.arms[i].tool_pose(self.command[i])[:3, :3]
+                    checked["by"] = (rotation @ checked["by"]).tolist()
+                if name == "turn":
+                    hinge = checked.get("hinge", {})
+                    required = {"axis", "pivot"} if frame == "target" else {"axis"}
+                    if set(hinge) != required or (frame == "target" and "xyz" not in hinge["pivot"]):
+                        raise ValueError("Target rotation needs a 3D pivot. Other frames rotate in place.")
+                    axis = np.asarray(hinge["axis"])
+                    if not np.isclose(np.linalg.norm(axis), 1):
+                        raise ValueError("Expected a unit rotation axis.")
+                    if frame == "wrist":
+                        # Use the same starting pose as Skills.swing. A paired move may
+                        # have been staged before the wrist reached this orientation.
+                        rotation = self.arms[i].tool_pose(self.command[i])[:3, :3]
+                        hinge["axis"] = (rotation @ axis).tolist()
+                pending[i] = (name, checked)
         except (ValueError, TypeError) as error:
             self.primitives += 1
             return self._record({"id": self.primitives, "call": "Game", "start": now}, "refused", str(error), now)
@@ -360,9 +416,27 @@ class TeleopPolicy:
             raw = {"arm": SIDES[self.selected[0]], **raw}
         try:
             args = check_call(name, raw, self.open_width)
+            assist = check_assist(name, args, message.get("assist", {}))
         except (ValueError, TypeError) as problem:
             return self._record(entry, "refused", str(problem), now)
+        planner = message.get("planner", "original") if name == "grasp" else "original"
+        plan = None
+        if planner in ("two_top", "two_6d"):
+            plan = self.contact_plan
+            if (not plan or plan["request"] != message.get("preview") or planner != plan["mode"]
+                    or plan["arm"] != args["arm"] or args["arm"] != self._selected_name()
+                    or args["object"].get("xyz") != plan["center"]
+                    or args.keys() - {"arm", "object", "lift", "squeeze", "when"}):
+                return self._record(entry, "refused", "Preview again. Only lift and squeeze can override a contact plan.", now)
+            args["opening"] = plan["opening"]
+            self.contact_plan = None
+        elif planner not in ("original", "hybrid", "contact"):
+            return self._record(entry, "refused", "Unknown grasp planner", now)
         entry["call"] = describe(name, args)
+        if name == "grasp" and "planner" in message:
+            entry["call"] += f" · planner={planner}"
+        if assist:
+            entry["call"] += " · " + ", ".join(f"{key}={value}" for key, value in assist.items())
         for i in range(2):  # the skills take over from where the keys left the arms
             self.skills.command[i] = self.command[i].copy()
             self.skills.fingers[i] = self.fingers[i]
@@ -373,17 +447,37 @@ class TeleopPolicy:
         else:
             self.skills.look(self.observation)
         call = {"name": name, "args": args}
+        if plan:
+            call["contact_plan"] = plan
+            entry["call"] += f" · contacts={plan['contacts']} angle={plan['angle']} depth={plan['depth']}"
+        elif planner != "original":
+            call.update(planner=planner, frame=self.server.grasp_frame(message.get("pick")))
+        self.request = dict(name=name, args=raw)
+        if plan:
+            self.request["contacts"] = True
+        if assist:
+            call["assist"] = assist
+            self.request["assist"] = assist.copy()
+        if not (message.get("recovery") and name == "move_by"):
+            self.retry = None
+        if name in ("grasp", "turn"):
+            self.skills.review = None
+            self.server.publish_grip_review(None)
         self.active = (entry, self.skills.run(call, self.observation), True)
-        self.server.publish_status(primitive={**entry, "state": "queued" if self.frozen else "running"})
+        self.server.publish_status(primitive={**entry, "state": "queued" if self.frozen else "running"},
+                                   busy=True, retry=self.retry)
         if self.log is not None or self.server.recording is not None:
             self._write(t=round(now, 4), primitive=entry["id"], event="primitive_start", call=entry["call"],
-                        received=message.get("received"))
+                        received=message.get("received"), **({"contact_plan": plan} if plan else {}))
 
     def _advance(self, observation, now):
         """One control step of the running primitive; returns the joint targets to send."""
         entry, skill, fresh = self.active
+        previous = self.skills.watching, self.skills.progress
         try:
             skill.send(None if fresh else observation)
+            if previous != (self.skills.watching, self.skills.progress):
+                self.server.publish_status(watching=self.skills.watching, progress=self.skills.progress)
             if fresh:
                 self.active = (entry, skill, False)
                 self.server.publish_status(primitive={**entry, "state": "running"})
@@ -397,6 +491,15 @@ class TeleopPolicy:
         """Give the arms back to the keys, holding where the skill left them."""
         entry = self.active[0]
         self.active = None
+        if state == "failed" and self.retry is None and not self.request.get("contacts"):
+            self.retry = self.request
+            options = self.retry.get("assist", {})
+            if "repeat" in options:
+                options["repeat"] -= self.skills.completed
+        if self.request["name"] in ("grasp", "turn"):
+            self.server.publish_grip_review(self.skills.review)
+        self.server.rim_radius = self.skills.settings["rim_radius"]
+        self.server.publish_status(busy=False, watching=False, progress=None, retry=self.retry)
         self.skills.waiting = [False, False]
         for i in range(2):
             self.command[i] = self.skills.command[i].copy()
@@ -413,9 +516,38 @@ class TeleopPolicy:
             self._write(t=round(now, 4), primitive=entry["id"], event="primitive_" + state, call=entry["call"], result=text)
 
     # ------------------------------------------------------------------ operator commands
+    def _preview_contacts(self, message):
+        from .two_point import preview
+
+        if self.contact_job:
+            self.contact_job[2].set()
+            self.contact_job = None
+        self.contact_plan = None
+        request = message.get("request")
+        if not isinstance(request, str) or not request:
+            return
+        cancel = threading.Event()
+        try:
+            self.contact_job = request, preview(self, message, cancel), cancel
+        except Failed as exc:
+            self.server.publish_status(contact_preview=dict(request=request, error=str(exc)))
+
     def _commands(self, now):
+        if self.contact_job and self.contact_job[1].done():
+            request, future, _ = self.contact_job
+            self.contact_job = None
+            try:
+                self.contact_plan = dict(request=request, **future.result())
+                self.server.publish_status(contact_preview=self.contact_plan)
+            except Failed as exc:
+                self.server.publish_status(contact_preview=dict(request=request, error=str(exc)))
+            except Exception as exc:
+                self.server.publish_status(contact_preview=dict(request=request, error=f"Preview failed: {exc}"))
         for message in self.server.pop_commands():
             command, value = message.get("command"), message.get("value")
+            if command == "preview_contacts":
+                self._preview_contacts(message)
+                continue
             if command == "_switch" and not self.started:
                 for i in list(self.game):
                     self._finish_game(i, now)
@@ -433,9 +565,17 @@ class TeleopPolicy:
             elif command == "step" and self.started and self.frozen:
                 self.step_until = now + STEP_SECONDS
             elif command == "camera_fps" and self.realtime:
-                if type(value) in (float, int) and value in (1, 2, 5, 10):
+                if value == "auto":
+                    self.auto_fps = True
+                    self.budget = FrameBudget()
+                    self.server.publish_status(camera_fps="auto")
+                elif type(value) in (float, int) and value in (1, 2, 5, 10):
+                    self.auto_fps = False
                     self.fps = float(value)
                     self.server.publish_status(camera_fps=self.fps)
+            elif command == "practice_rate" and practice.active() and value in SPEEDS:
+                self.speed = float(value)
+                self.pace = None
             elif command == "speed":
                 faster = value == "up"
                 index = min(range(len(SPEEDS)), key=lambda k: abs(SPEEDS[k] - self.speed))
@@ -503,47 +643,80 @@ class TeleopPolicy:
 
     # ------------------------------------------------------------------ frames and pacing
     def _publish(self, observation, now, force=False):
-        # Frames are due every speed / fps of simulation time (fps of wall time when the
-        # simulator keeps pace). A wall-clock schedule would render on every step once a
-        # step (with its render) took longer than 1 / fps, and the simulation would crawl.
-        if not force and now - self.last_frame < self.speed / self.fps - 1e-9:
+        wall = time.monotonic()
+        if self.auto_fps:
+            if force:
+                self.budget.previous = None
+            self.budget.step(now, wall)
+            interval = self.budget.interval(self.speed)
+        else:
+            interval = self.speed / self.fps
+        if self.skills.watching and self.auto_fps:
+            # Sample visible cues promptly on light scenes. Expensive cameras
+            # keep a render budget, and a manual frame rate stays in force.
+            interval = min(interval, max(0.1, 2 * (self.budget.capture or 0.0)) * self.speed)
+        if not force and now - self.last_frame < interval - 1e-9:
+            # Keep elapsed time responsive without consulting hidden task events.
+            if wall - self.last_clock >= 0.1:
+                self._publish_clock(now)
             return
         self.last_frame = now
-        wall = time.monotonic()
         keys = getattr(observation, "image_keys", None) or [
             key for key in observation.keys() if key.endswith("rgb")
         ]
         images = {self._camera_name(key): observation[key] for key in keys if key.endswith("rgb")}
         # A pixel the operator clicks is a pixel of this frame: keep it, with its depth.
         self.view = {key: np.array(observation[key]) for key in ("rgb", "depth") if key in observation}
+        self.skills.live_rgb = self.view.get("rgb")
         pose = np.asarray(observation["ee_pose"], dtype=float)
         views = {}
+        cameras = {"head": self.skills.camera}
+        tools = {}
         if "depth" in self.view:
             views["head"] = (self.view["depth"], self.skills.camera)
         for i, side in enumerate(SIDES):
             name = side + "_wrist"
-            if name + "_depth" not in observation or name not in images:
-                continue
             measured = pose[7 * i : 7 * (i + 1)]
             tool = pose_matrix(measured[:3], measured[3:])
+            tools[side] = dict(position=measured[:3].tolist(), rotation=tool[:3, :3].tolist(),
+                               width=float(observation["gripper_width"][i]))
+            if name not in images:
+                continue
             # Undo the tool offset to get link6, then apply the calibrated wrist mount.
             optical = tool @ np.linalg.inv(self.arms[i].tool) @ robodojo_rig.wrist_camera_in_link6()
             optical[:3, :3] = optical[:3, :3] @ USD_TO_OPTICAL
             model = robodojo_rig.WRIST_CAMERA
             camera = dict(pose=optical, intrinsics=robodojo_rig.intrinsics(model), resolution=model["resolution"])
-            views[name] = (np.array(observation[name + "_depth"]), camera)
-        self.server.publish_frames(images, views)
+            cameras[name] = camera
+            if name + "_depth" in observation:
+                views[name] = (np.array(observation[name + "_depth"]), camera)
+        # Keep calibration attached to the JPEG batch. A wrist may have moved by the next click.
+        calibration = {}
+        for name, camera in cameras.items():
+            w, h = camera["resolution"]
+            k = camera["intrinsics"]
+            calibration[name] = dict(pose=camera["pose"].tolist(),
+                                     lens=[k[0, 0] / w, k[1, 1] / h, k[0, 2] / w, k[1, 2] / h])
+        self.server.publish_frames(images, views, geometry=dict(cameras=calibration, tools=tools))
         self.server.publish_status(
             tool={side: np.round(pose[7 * i : 7 * i + 3], 3).tolist() for i, side in enumerate(SIDES)}
         )
-        if self.ratio_mark is not None and wall > self.ratio_mark[0]:
+        if self.auto_fps and not force:
+            self.budget.rendered(time.monotonic() - wall)
+        stream_fps = None
+        if self.ratio_mark is not None and wall > self.ratio_mark[0] and not force and self.pace is not None:
+            stream_fps = round(1 / (wall - self.ratio_mark[0]), 1)
             ratio = (now - self.ratio_mark[1]) / (wall - self.ratio_mark[0])
             self.ratio = ratio if self.ratio is None else 0.7 * self.ratio + 0.3 * ratio
         self.ratio_mark = (wall, now)
-        self.server.publish_status(
-            sim_time=round(now, 3), achieved=None if self.ratio is None else round(self.ratio, 3),
+        self._publish_clock(
+            now, stream_fps=stream_fps, achieved=None if self.ratio is None else round(self.ratio, 3),
             state="frozen" if self.frozen and self.step_until is None else "running",
         )
+
+    def _publish_clock(self, now, **status):
+        self.last_clock = time.monotonic()
+        self.server.publish_status(sim_time=round(now, 3), **status)
 
     def _pace(self, now):
         """Sleep so that simulation time runs at `speed` times wall time, never faster."""
@@ -566,15 +739,32 @@ class TeleopPolicy:
         result = {
             key: row.get(key)
             for key in ("task_id", "difficulty", "seed", "task_success", "temporal_success",
-                        "joint_success", "termination_reason", "score")
+                        "joint_success", "termination_reason", "score", "sports_format",
+                        "easy_rules_revision", "practice_revision")
             if key in row
         }
+        if practice.active():
+            result.setdefault("difficulty", "easy")
+        if result.get("difficulty") == "easy":
+            if "attempt" in row:
+                result["attempt"] = row["attempt"]
+            if practice.active("hospital") or row.get("environment") == "hospital":
+                feedback = hospital_feedback(row)
+                if feedback:
+                    result["feedback"] = feedback
+            if practice.active("lab", "B4"):
+                if "sample_spilled" in (row.get("physical_failures") or []):
+                    result["termination_reason"] = "sample spilled"
+                elif row.get("deadline_missed"):
+                    result["termination_reason"] = "response deadline missed"
         for i in list(self.game):
             self._finish_game(i, self.last_time or 0.0, result="Episode ended")
         if self.active is not None:  # the episode ended under a running primitive
             self.active[1].close()
             self._end_primitive("stopped", "the episode ended while it ran", self.last_time or 0.0)
-        self.server.publish_status(state="finished", result=result)
+        final_time = row.get("elapsed_time", self.last_time)
+        timing = {} if final_time is None else dict(sim_time=round(final_time, 3))
+        self.server.publish_status(state="finished", result=result, **timing)
         print(f"[teleop] episode {self.episode} finished; restart or continue in the browser", flush=True)
         # Wait for the operator: "restart" runs the same episode again (this row goes to
         # restarted_attempts.jsonl), "continue" keeps it and goes on (or ends the run).

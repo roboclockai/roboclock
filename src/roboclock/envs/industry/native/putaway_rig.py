@@ -159,7 +159,7 @@ class RigPutawayScene:
         from .dual_arx import DualARX
         from .layout_review_revisions import build_layout_review
         from .remaining_environments import BOX
-        from .v2.convex_partition import partition_convex
+        from .v2.convex_partition import contact_volumes
         from .v2.geometry import body_envelope_points
         from .v2.kinematics import UrdfArm
 
@@ -257,7 +257,7 @@ class RigPutawayScene:
         PhysxSchema.PhysxContactReportAPI.Apply(root).CreateThresholdAttr(0)
         scale = np.array(UsdGeom.Xformable(root).GetOrderedXformOps()[-1].Get())
         original_hull = body_envelope_points(self.stage, root)
-        pieces, self.collision_partition = partition_convex(original_hull)
+        pieces, self.collision_partition = contact_volumes(original_hull, realtime=rig.configure()["preview_hulls"])
         for prim in Usd.PrimRange(root):
             if prim.IsA(UsdGeom.Mesh):
                 UsdPhysics.CollisionAPI.Apply(prim).CreateCollisionEnabledAttr(False)
@@ -269,7 +269,7 @@ class RigPutawayScene:
             mesh.CreateVisibilityAttr("invisible")
             UsdPhysics.CollisionAPI.Apply(mesh.GetPrim()).CreateCollisionEnabledAttr(True)
             UsdPhysics.MeshCollisionAPI.Apply(mesh.GetPrim()).CreateApproximationAttr("convexHull")
-            PhysxSchema.PhysxConvexHullCollisionAPI.Apply(mesh.GetPrim()).CreateHullVertexLimitAttr(64)
+            PhysxSchema.PhysxConvexHullCollisionAPI.Apply(mesh.GetPrim()).CreateHullVertexLimitAttr(255 if rig.configure()["preview_hulls"] else 64)
             col = PhysxSchema.PhysxCollisionAPI.Apply(mesh.GetPrim())
             col.CreateContactOffsetAttr(0.0003)
             col.CreateRestOffsetAttr(0)
@@ -439,10 +439,11 @@ class RigPutawayScene:
         return f"Correct locations: {len(self.placed)}/3 | A-01 brake kits / B-01 filters"
 
     def _shelf_state(self, body):
+        path = body.prim_path
         return dict(
             shelf_support_N=self.contacts.force(body.prim_path, "/World/RigShelf/"),
             shelf_touching=any(
-                v["active"] and body.prim_path in v["actors"] and any(a.startswith("/World/RigShelf/") for a in v["actors"])
+                v["active"] and path in v["actors"] and any(a.startswith("/World/RigShelf/") for a in v["actors"])
                 for v in self.contacts.active.values()
             ),
         )

@@ -285,7 +285,7 @@ def test_physical_needs_all_fifteen_balls():
 
 
 def test_physical_needs_the_rack_still_legal_at_the_end():
-    b, t, s = scene()
+    b, t, s = scene(difficulty="medium")
     racked(t, s, b, 1.0, hand_near=True)
     name = f"ball{t.c['order'][0]:02d}"
     s["objects"][name]["position"][0] += 0.06  # knocked out after it was credited
@@ -297,7 +297,7 @@ def test_physical_needs_the_rack_still_legal_at_the_end():
 
 
 def test_legal_rack_without_hand_over_is_physical_but_never_on_time():
-    b, t, s = scene()
+    b, t, s = scene(difficulty="medium")
     racked(t, s, b, 1.0, hand_near=True)
     tick(b, t, s, T_MEDIUM - 0.01)
     assert not t.done  # the stall stop is armed only from T_medium
@@ -314,7 +314,7 @@ def test_legal_rack_without_hand_over_is_physical_but_never_on_time():
 
 
 def test_stall_stop_after_no_new_ball_for_half_the_oracle_time():
-    b, t, s = scene()
+    b, t, s = scene(difficulty="medium")
     put_at_goals(t, s)
     t.lifted = {f"ball{t.c['order'][0]:02d}"}
     accept = round(T_MEDIUM - 0.2 * T_O, 1)  # one ball accepted shortly before T_medium

@@ -906,7 +906,8 @@ def measure(backend, state):
     )
     backend._a2w_selector = selector
     if task is not None and getattr(task, "layout", None) is not None:
-        apply_visuals(backend, task)
+        if not getattr(getattr(backend, "preview", None), "enabled", False):
+            apply_visuals(backend, task)
     return {
         "selector_angle_rad": float(angle),
         "selector_axis_error_rad": axis_error,

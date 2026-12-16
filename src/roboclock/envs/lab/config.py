@@ -276,14 +276,14 @@ def sample_episode(task_id: str, difficulty: str, seed: int, config: dict) -> Ep
 def throughput_episode(task_id: str, difficulty: str, seed: int, config: dict) -> EpisodeSpec:
     """Episode of a lab C task (batch C task, score_version 2; roboclock.evaluation.throughput).
 
-    Difficulty changes nothing in the episode: every difficulty samples the
-    ``throughput_tasks.episode_level`` values (the former medium tolerances), so the spec differs
-    only in its ``difficulty`` label, which picks the time tier the row is judged at. max_time is
-    the horizon H = 5 t_o(Q) from the frozen oracle time of the task and its sample count Q.
+    Layout and tolerances use the configured episode level across all tiers.
+    Easy extends the horizon for tasks with a per-sample budget.
     """
     if difficulty not in config["difficulty"]:
         raise ValueError(f"Unknown difficulty: {difficulty}")
     level = (config.get("throughput_tasks") or {}).get("episode_level", "medium")
     spec = sample_episode(task_id, level, seed, config)
     t_o = throughput.oracle_time("lab", task_id, spec.num_samples)
-    return replace(spec, difficulty=difficulty, max_time=throughput.horizon(t_o))
+    return replace(spec, difficulty=difficulty, max_time=throughput.horizon(
+        t_o, easy_task=("lab", task_id) if difficulty == "easy" else None
+    ))

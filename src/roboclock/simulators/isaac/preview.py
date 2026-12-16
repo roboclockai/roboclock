@@ -19,7 +19,6 @@ class Preview:
         }.items():
             self.original[key] = settings.get(key)
             settings.set(key, value)
-        self.world = world
         self.context = world.get_physics_context()
         self.sync = self.context.get_physx_update_transformations_settings()
         self.context.set_physx_update_transformations_settings(False, False)
@@ -27,10 +26,12 @@ class Preview:
     def render(self):
         import omni.physx
 
+        from roboclock.simulators.isaac.rendering import capture_camera
+
         omni.physx.get_physx_interface().update_transformations(False, True)
-        # Drain the buffered frame without advancing the simulation clock.
-        self.world.render()
-        self.world.render()
+        # After a stage reset even two World.render() calls can leave the
+        # annotators returning the initial RGB and depth buffers indefinitely.
+        capture_camera(1)
 
     def close(self):
         if self.context is not None:
@@ -41,4 +42,4 @@ class Preview:
             for key, value in self.original.items():
                 if value is not None:
                     settings.set(key, value)
-            self.context = self.world = None
+            self.context = None

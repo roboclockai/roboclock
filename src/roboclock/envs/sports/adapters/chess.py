@@ -55,6 +55,7 @@ class ChessAdapter(Adapter):
         t = DuelTask(self.spec.difficulty, self.spec.seed, c)
         b = DuelBackend(self.runtime, c)
         self.backend, self.t = b, t
+        b.batch_reads = self.preview.enabled
         b.reset(t)
         apply_presentation_camera(b)
         t.piece_envelopes = b.piece_envelopes
@@ -186,7 +187,8 @@ class ChessAdapter(Adapter):
         # Every tick of a control period is completed.
         for _ in range(self.decimation):
             self.tick()
-        self.after_control()
+        if not self.preview.enabled:
+            self.after_control()
 
     def advance(self, count):
         # The opponent keeps its control rate while the policy's command is held.
@@ -197,7 +199,8 @@ class ChessAdapter(Adapter):
                 self.opponent_control()
                 self.since_control = 0
             self.tick()
-        self.after_control()
+        if not self.preview.enabled:
+            self.after_control()
 
     def after_control(self):
         self.cues()
@@ -219,7 +222,7 @@ class ChessAdapter(Adapter):
         if complete:
             title = "MATCH COMPLETE"
         timer = (
-            "TWO EXCHANGES COMPLETE"
+            ("EXCHANGE COMPLETE" if len(t.sequence) == 2 else "TWO EXCHANGES COMPLETE")
             if complete
             else ("FIRST MOVE / THEN CLOCK" if t.last_press is None else f"CLOCK {remaining:.1f}s")
         )

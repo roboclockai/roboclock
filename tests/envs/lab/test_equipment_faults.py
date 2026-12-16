@@ -8,10 +8,10 @@ from roboclock.envs.lab.config import load_config
 from roboclock.envs.lab.tasks.registry import make_task
 
 
-# Oracle-calibrated tiers (configs/benchmark.yaml reactive_tasks; easy = 4 t).
+# Oracle-calibrated tiers (configs/benchmark.yaml reactive_tasks; Easy uses interactive timing).
 @pytest.mark.parametrize(
     "task_id,windows",
-    [("B2", (6.02, 3.36, 1.88)), ("B3", (6.37, 3.56, 1.99)), ("B4", (6.76, 3.79, 2.12))],
+    [("B2", (10., 3.36, 1.88)), ("B3", (10., 3.56, 1.99)), ("B4", (10., 3.79, 2.12))],
 )
 def test_v2_reaction_windows(task_id, windows):
     for difficulty, seconds in zip(("easy", "medium", "hard"), windows):

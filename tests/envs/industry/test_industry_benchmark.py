@@ -413,7 +413,7 @@ TEMPORAL_KEYS = {
 
 
 @pytest.mark.parametrize("task_id", LEVEL_TASKS)
-def test_levels_change_only_the_temporal_requirement(task_id):
+def test_levels_preserve_randomization_and_apply_easy_physics(task_id):
     from roboclock.envs.industry.native.catalog import verify
     from roboclock.envs.industry.tasks import LEVEL_TABLE, LEVELS, make_task
 
@@ -423,7 +423,10 @@ def test_levels_change_only_the_temporal_requirement(task_id):
         verify(task.spec.resolved)
         assert task.spec.resolved["randomization"] == flags
     easy, medium, hard = (specs[level].spec.resolved for level in LEVELS)
-    for key in set(easy) - TEMPORAL_KEYS:
+    changes = {"A2": {"rotation_deg_s": -2.5}, "B3": {"rolling_drag": 31., "bearing_sdf_resolution": 256}}.get(task_id, {})
+    for key, expected in changes.items():
+        assert easy[key] == expected and medium.get(key) == hard.get(key)
+    for key in set(easy) - TEMPORAL_KEYS - changes.keys():
         assert easy[key] == medium[key] == hard[key], key
     # Easy is never tighter than medium, nor medium than hard.
     budgets = [specs[level].spec.max_time for level in LEVELS]
@@ -482,7 +485,7 @@ def test_level_values_reach_the_resolved_spec():
     )
     easy = make_task("A2", "easy", 2).spec
     assert easy.resolved["loading_sector_deg"] == [-120.0, -60.0]
-    assert easy.time_requirement == make_task("A2", "reviewed_nominal", 2).spec.time_requirement
+    assert "2.5°/s, a 24 s window" in easy.time_requirement
     assert make_task("A3", "medium", 2).spec.resolved["window_relative_s"] == [2.0, 25.67]
     assert make_task("B2", "hard", 2).spec.resolved["response_deadline_s"] == 2.53
     c3 = make_task("C3", "medium", 2).spec
@@ -857,7 +860,7 @@ def test_the_instruction_a_policy_gets_states_the_time_requirement():
                 text = task.gen_instruction()
                 assert text == (
                     f"{task.spec.instruction} {task.spec.time_requirement} "
-                    f"{judged_rules(task_id, task.spec.resolved)}"
+                    f"{judged_rules(task_id, task.spec.resolved, level)}"
                 )
                 assert len(text) <= 1024 and set(text) <= charset
                 if seed == 2:
@@ -940,7 +943,8 @@ def test_the_instruction_states_the_rules_a_policy_cannot_see():
         t_o = throughput.oracle_time("industry", task_id)
         medium_limit = throughput.MULTIPLIER["medium"] * t_o
         rule = f"From {medium_limit:.0f} s on, the episode ends once {throughput.stall_window(t_o, steps):.0f} s pass"
-        for level in ("easy", "hard", "reviewed_nominal"):
+        assert rule not in make_task(task_id, "easy", 1).gen_instruction()
+        for level in ("medium", "hard", "reviewed_nominal"):
             assert rule in make_task(task_id, level, 1).gen_instruction()
     assert "the episode ends once" not in make_task("A1", "easy", 0).gen_instruction()
 
@@ -1348,3 +1352,15 @@ def test_reactive_oracles_hold_the_reset_pose_until_the_cue(monkeypatch, build, 
         assert np.array_equal(dual.commands["left"], reset["left"])
     else:
         assert dual.moves == ["right"]  # the brake hand starts servoing only now
+
+
+@pytest.mark.parametrize("force,litres,expected", [(0, 1.9, True), (2, 1.9, False), (0, 2, False)])
+def test_easy_isolation_requires_release_and_spill_below_limit(force, litres, expected):
+    from types import SimpleNamespace
+    from roboclock.envs.industry.scoring import IsolationMonitor
+
+    scene = SimpleNamespace(events=dict(response_s=12.), physical_completed=True, success=True)
+    spec = dict(response_deadline_s=14, estimated_spill_limit_l=2., difficulty="easy")
+    monitor = IsolationMonitor(scene, spec, None)
+    obs = dict(closed=True, leaking=False, finger_forces_N=[force, force], estimated_spill_l=litres)
+    assert monitor.outcome(obs)["joint_success"] is expected

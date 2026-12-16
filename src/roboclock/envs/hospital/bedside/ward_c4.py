@@ -486,12 +486,16 @@ def tube_axis(obj):
     return rotation_matrix(obj.orientation)[:, 2]
 
 
-def in_well(shape, obj, target, *, lenient=False):
-    """Bottom of the tube on the well floor, inside the opening and upright (measured envelope)."""
+def _tube_geometry(shape, obj):
     axis = tube_axis(obj)
     tilt = float(np.arccos(np.clip(axis[2], -1.0, 1.0)))
     bottom = obj.position - axis * shape.height / 2
-    lowest = bottom[2] - shape.radius * np.sin(tilt)
+    return bottom, bottom[2] - shape.radius * np.sin(tilt), tilt
+
+
+def in_well(shape, obj, target, *, lenient=False):
+    """Bottom of the tube on the well floor, inside the opening and upright (measured envelope)."""
+    bottom, lowest, tilt = _tube_geometry(shape, obj)
     margin = -0.004 if lenient else 0.0
     inside = bool(
         np.all(np.abs(bottom[:2] - target.position[:2]) <= target.half_extents[:2] - margin - 0.002)
@@ -560,10 +564,19 @@ def measure(backend, state):
         _camera(backend)
     layout = backend.layout
     occupancy = {}
-    for name, obj in state.objects.items():
-        for well, target in layout.targets.items():
-            if in_well(layout.shapes[name], obj, target, lenient=True):
-                occupancy[well] = name
+    # Evaluate the same lenient predicate for all wells in one pass.
+    wells = list(layout.targets)
+    if wells:
+        centers = np.asarray([t.position[:2] for t in layout.targets.values()])
+        limits = np.asarray([t.half_extents[:2] for t in layout.targets.values()]) + 0.004 - 0.002
+        floors = np.asarray([t.support_z for t in layout.targets.values()])
+        for name, obj in state.objects.items():
+            bottom, lowest, tilt = _tube_geometry(layout.shapes[name], obj)
+            if tilt <= UPRIGHT_TOLERANCE:
+                inside = (np.abs(bottom[:2] - centers) <= limits).all(axis=1)
+                on_floor = (floors - 0.004 <= lowest) & (lowest <= floors + 0.020)
+                for index in np.flatnonzero(inside & on_floor):
+                    occupancy[wells[index]] = name
     return {"ward_c4": {"occupancy": occupancy}}
 
 

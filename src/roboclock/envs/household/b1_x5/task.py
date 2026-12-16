@@ -35,6 +35,13 @@ class B1Spec(X5Spec):
     def hidden_ranges(cls):
         return {"headroom_l": (0.8, 1.4), "surge_time": (1.8, 3.0)}
 
+    @classmethod
+    def sample(cls, task_id, difficulty="medium", seed=0, **overrides):
+        if difficulty == "easy":
+            # At seed 0 an open tap reaches the spill limit about 20 s after the surge.
+            overrides.setdefault("inflow_l_s", 0.11)
+        return super().sample(task_id, difficulty, seed, **overrides)
+
 
 class FaucetOverflow(X5Task):
     task_id, name, category = "B1", "Shut off a sudden water surge before the bowl overflows", "event_reactive"
@@ -52,6 +59,7 @@ class FaucetOverflow(X5Task):
         self.stored_above_start_l = 0.0
         self.overflow_l = 0.0
         self.closed_hold = Hold()
+        self.pre_contact_s = 0.0
 
 
     def inflow(self):
@@ -61,16 +69,26 @@ class FaucetOverflow(X5Task):
     def process(self, dt):
         s = self.signals
         if self.time >= self.spec.surge_time:
+            if self.pre_contact_s and s["hand_on_lever"]:
+                self.failure("pre_event_action")
+            self.pre_contact_s = 0.0
             self.mark("event")
-        elif s["hand_on_lever"] or s["lever_opening"] < 0.9:
-            self.failure("pre_event_action")
+        else:
+            self.pre_contact_s = self.pre_contact_s + dt if s["hand_on_lever"] else 0.0
+            # Filter a brief graze only. Sustained contact or a measurable
+            # early closure still invalidates the whole attempt.
+            if s["lever_opening"] < 0.9 or (
+                s["hand_on_lever"]
+                and (self.spec.difficulty != "easy" or self.pre_contact_s >= 0.05 - 1e-9)
+            ):
+                self.failure("pre_event_action")
         q_in = self.inflow()
         self.stored_above_start_l += q_in * dt
         if self.stored_above_start_l > self.spec.headroom_l:
             self.overflow_l += self.stored_above_start_l - self.spec.headroom_l
             self.stored_above_start_l = self.spec.headroom_l
             self.mark("overflow_started")
-        if s["hand_on_lever"]:
+        if s["hand_on_lever"] and ("event" in self.events or self.spec.difficulty != "easy"):
             self.mark("first_contact")
         closed = q_in < self.spec.closed_flow_l_s * self.spec.time_scale and not s["hand_on_lever"]
         if self.closed_hold.step(closed, dt) >= self.spec.closure_dwell and "first_contact" in self.events and "event" in self.events:

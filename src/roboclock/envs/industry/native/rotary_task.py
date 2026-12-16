@@ -15,6 +15,7 @@ from roboclock.envs.rates import CONTROL_HZ
 
 from ..scoring import voiding_contacts
 from . import rig
+from .arx_cell_task import normal_impulse
 from .arx_cell_task import SIDES, finger_side, jaws_open
 from .v2.kinematics import UrdfArm
 
@@ -276,25 +277,32 @@ class RotaryScene:
         # Arms whose fingers have touched the housing (the release is judged on those).
         self.finger_sides = set()
 
+        preview = rig.configure()["realtime"]
+
+        identities = {}
+
         def contact(headers, data):
             for h in headers:
-                actors = [str(PhysicsSchemaTools.intToSdfPath(v)) for v in (h.actor0, h.actor1)]
-                colliders = [
-                    str(PhysicsSchemaTools.intToSdfPath(v)) for v in (h.collider0, h.collider1)
-                ]
+                ids = (h.actor0, h.actor1, h.collider0, h.collider1)
+                if ids not in identities:
+                    actors = [str(PhysicsSchemaTools.intToSdfPath(v)) for v in ids[:2]]
+                    colliders = [str(PhysicsSchemaTools.intToSdfPath(v)) for v in ids[2:]]
+                    key = " | ".join(sorted(actors))
+                    arm = next((p for p in actors if p.startswith("/World/ARX/")), None)
+                    finger = arm is not None and arm.endswith(("/link7", "/link8"))
+                    identities[ids] = actors, colliders, key, arm, finger
+                actors, colliders, key, arm, finger = identities[ids]
                 for index in range(
                     h.contact_data_offset, h.contact_data_offset + h.num_contact_data
                 ):
                     item = data[index]
-                    impulse = abs(float(np.dot(np.asarray(item.impulse), np.asarray(item.normal))))
+                    impulse = normal_impulse(item) if preview else abs(float(np.dot(np.asarray(item.impulse), np.asarray(item.normal))))
                     if impulse < 1e-8:
                         continue
-                    key = " | ".join(sorted(actors))
-                    self.contacts.setdefault(key, float(self.world.current_time))
+                    if key not in self.contacts:
+                        self.contacts[key] = float(self.world.current_time)
                     separation = float(item.separation)
                     self.geometry[key] = min(self.geometry.get(key, 0), separation)
-                    arm = next((p for p in actors if p.startswith("/World/ARX/")), None)
-                    finger = arm is not None and arm.endswith(("/link7", "/link8"))
                     if self.part_path in actors:
                         kind = (
                             ("finger7" if arm.endswith("/link7") else "finger8")

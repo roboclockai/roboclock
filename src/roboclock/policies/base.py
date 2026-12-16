@@ -28,6 +28,14 @@ def load_policy(name: str, env):
         raise ValueError("Policy must be hold, oracle, or a module:factory import path")
     # Custom factories receive no environment, evaluator, object state, or event schedule.
     policy = getattr(importlib.import_module(module), factory)()
+    # Fixed teleop plans have no task picker. Label recordings even if the operator
+    # gives up before the evaluator returns a result.
+    if name in {
+        "roboclock.policies.teleop:make",
+        "roboclock.policies.teleop.policy:make",
+        "roboclock.policies.teleop.policy:make_realtime",
+    } and not policy.server.catalog:
+        policy.server.fixed_task = {"domain": env.environment_id, "task": env.task.task_id}
     # The action and observation spaces are the robot's interface, not the task: a policy that
     # wants them (how far a finger may be commanded, how wide the jaws open) defines set_spaces.
     set_spaces = getattr(policy, "set_spaces", None)

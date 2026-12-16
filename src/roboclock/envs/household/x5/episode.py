@@ -49,7 +49,9 @@ PRIME_TIMEOUT_S = 1800.0  # first frame of a new stage; a cold RTX pipeline comp
 PROGRESS_S = float(os.environ.get("ROBOCLOCK_HOUSEHOLD_PROGRESS", "0") or 0)
 
 
-def sim_module(task_id):
+def sim_module(task_id, difficulty):
+    if task_id == "C2" and difficulty == "easy":
+        return importlib.import_module("roboclock.envs.household.c2_x5.fast")
     return importlib.import_module(f"roboclock.envs.household.{task_id.lower()}_x5.sim")
 
 
@@ -81,7 +83,7 @@ class X5Episode:
         self.image_tick = None  # tick of the latest render
         self.renderer = self.intrinsics = None
         self._action = ArticulationAction
-        self.module = sim_module(task.task_id)
+        self.module = sim_module(task.task_id, task.spec.difficulty)
         geometry = getattr(self.module, "G", None)
         if isinstance(geometry, dict):
             geometry.clear()  # filled by build() and the first measurement of this episode
@@ -107,6 +109,8 @@ class X5Episode:
         }
         self.probe = self.module.Oracle(task, self._event)
         self.probe.setup(self.world, self.stage)  # task rigid-body/contact views, before reset
+        if self.realtime and not self.no_render and hasattr(self.module, "preview_particles"):
+            self.module.preview_particles(self.stage)
         self.camera_path = sim["camera"]
         if self.camera_path != RDH.HEAD_PATH or not self.stage.GetPrimAtPath(self.camera_path).IsValid():
             raise RuntimeError(f"{task.task_id} scene has no head camera {RDH.HEAD_PATH}")
@@ -190,7 +194,7 @@ class X5Episode:
         self.task.update(signals)
         if advance:
             self.task.advance(self.dt)
-        if hasattr(probe, "update_cues") and self.ticks % self.cue_interval == 0:
+        if (not self.realtime or not advance) and hasattr(probe, "update_cues") and self.ticks % self.cue_interval == 0:
             probe.update_cues()
 
     def tick(self):
@@ -262,14 +266,15 @@ class X5Episode:
             if self.realtime:
                 import omni.physx
 
-                # Flush the latest PhysX transforms once per sample, then drain the
-                # one-frame annotator delay without advancing the physics clock.
+                # Appliance mechanics and scoring still run on every tick. Only draw
+                # the water level, display digits and similar cues at sampling time.
+                if hasattr(self.probe, "update_cues"):
+                    self.probe.update_cues()
+                # Flush the latest PhysX transforms before the synchronized capture.
                 omni.physx.get_physx_interface().update_transformations(False, True)
-                self.world.render()
-                self.world.render()
             else:
                 self.world.render()
-                capture_camera(1)
+            capture_camera(1)
             if abs(float(self.world.current_time) - before) > 1e-12:
                 raise RuntimeError("Rendering advanced physics")
             self._capture()

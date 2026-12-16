@@ -563,6 +563,7 @@ class ReactiveEquipmentScene:
         self.tube_drive.CreateTargetVelocityAttr(0.0)
         self.tube_drive.CreateMaxForceAttr(0.15)
         self.tube_released = False
+        self.slow_tilt = self.task.spec.difficulty == "easy"
 
     def disturb_tube(self):
         self.tube_drive.GetStiffnessAttr().Set(0.0)
@@ -572,6 +573,12 @@ class ReactiveEquipmentScene:
         if getattr(self.task, "tube_task", False):
             from roboclock.envs.lab.mdp.state import upright_error
 
+            if self.slow_tilt and self.task.event_time is not None and not self.tube_released:
+                # Leave the full practice response window before an untouched
+                # tube spills. The free tube still moves and spills on contact.
+                self.tube_drive.GetDampingAttr().Set(3.0)
+                self.tube_drive.GetTargetVelocityAttr().Set(0.5)
+                self.slow_tilt = False
             if not self.tube_released and (
                 obj.grasped or upright_error(obj.orientation) >= np.deg2rad(78)
             ):

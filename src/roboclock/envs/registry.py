@@ -4,6 +4,7 @@ import importlib
 import re
 from importlib.metadata import entry_points
 
+from roboclock.practice import canonical_difficulty
 from roboclock.envs.spec import EnvironmentSpec
 
 
@@ -59,7 +60,7 @@ def get_environment(name: str = "lab") -> EnvironmentSpec:
 def create_env(environment="lab", task_id=None, difficulty=None, **kwargs):
     spec = get_environment(environment)
     return import_symbol(spec.factory)(
-        task_id or spec.default_task, difficulty or spec.difficulties[0], **kwargs
+        task_id or spec.default_task, canonical_difficulty(difficulty) or spec.difficulties[0], **kwargs
     )
 
 

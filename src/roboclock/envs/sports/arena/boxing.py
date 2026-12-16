@@ -6,6 +6,11 @@ import numpy as np
 def schedule(config, seed):
     rng = np.random.default_rng(seed)
     first = "right" if rng.integers(2) else "left"
+    if config.get("single_punch"):
+        start = config["boxing_start"]
+        # Leave a small tail for the final guard measurement at the deadline.
+        end = start + config["cue_response"] + config["guard_deadline"] + 0.5
+        return [dict(name="SINGLE", hands=[first], time=start, cues=[start], end=end)]
     other = "left" if first == "right" else "right"
     rest = [
         ("DOUBLE JAB", [other, other]),
@@ -20,8 +25,8 @@ def schedule(config, seed):
     for name, hands in [("SINGLE", [first]), *rest]:
         cues = [now]
         for _ in hands[1:]:
-            cues.append(cues[-1] + float(rng.uniform(2.8, 3.5)))
-        end = cues[-1] + (2.4 if not hands else 2.6)
+            cues.append(cues[-1] + max(config.get("strike_spacing", 0.), float(rng.uniform(2.8, 3.5))))
+        end = cues[-1] + (2.4 if not hands else config.get("strike_spacing", 2.6))
         commands.append(dict(name=name, hands=hands, time=now, cues=cues if hands else [], end=end))
         now = end + float(rng.uniform(0.6, 1.5))
     return commands

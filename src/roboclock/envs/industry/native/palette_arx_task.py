@@ -96,9 +96,9 @@ class PaletteARXScene:
                 props.CreateDiagonalInertiaAttr(Gf.Vec3f(*moments * resolved['mass_scale']))
                 props.CreatePrincipalAxesAttr(Gf.Quatf(float(q[3]), *map(float, q[:3])))
             if not case and (not carrier):
-                from .v2.convex_partition import partition_convex
+                from .v2.convex_partition import contact_volumes
                 original = body_envelope_points(stage, x.GetPrim())
-                pieces, partition = partition_convex(original)
+                pieces, partition = contact_volumes(original, realtime=rig.configure()["preview_hulls"])
                 self.pan_partitions[file.name] = partition
                 for mesh in Usd.PrimRange(x.GetPrim()):
                     if mesh.IsA(UsdGeom.Mesh):
@@ -113,7 +113,7 @@ class PaletteARXScene:
                     UsdPhysics.CollisionAPI.Apply(prim).CreateCollisionEnabledAttr(True)
                     UsdPhysics.MeshCollisionAPI.Apply(prim).CreateApproximationAttr('convexHull')
                     hull = PhysxSchema.PhysxConvexHullCollisionAPI.Apply(prim)
-                    hull.CreateHullVertexLimitAttr(64)
+                    hull.CreateHullVertexLimitAttr(255 if rig.configure()["preview_hulls"] else 64)
                     hull.CreateMinThicknessAttr(0.0001)
                     col = PhysxSchema.PhysxCollisionAPI.Apply(prim)
                     col.CreateContactOffsetAttr(0.0003)
@@ -152,9 +152,9 @@ class PaletteARXScene:
                     if carrier:
                         UsdShade.MaterialBindingAPI.Apply(mesh).Bind(carrier_visual.material)
             if carrier:
-                from .v2.convex_partition import partition_convex
+                from .v2.convex_partition import contact_volumes
                 visual = UsdGeom.Mesh(stage.GetPrimAtPath(path + '/Tray'))
-                pieces, partition = partition_convex(np.array(visual.GetPointsAttr().Get(), float))
+                pieces, partition = contact_volumes(np.array(visual.GetPointsAttr().Get(), float), realtime=rig.configure()["preview_hulls"])
                 partition['scope'] = 'Unused original tray cavity conservatively filled by exact outer hull; scored case is supported35mm above original interior floor, above the rim. Original visuals/mass/inertia preserved.'
                 self.carrier_partitions.append(partition)
                 for i, (vertices, faces) in enumerate(pieces):
@@ -167,7 +167,7 @@ class PaletteARXScene:
                     UsdPhysics.CollisionAPI.Apply(prim).CreateCollisionEnabledAttr(True)
                     UsdPhysics.MeshCollisionAPI.Apply(prim).CreateApproximationAttr('convexHull')
                     hull = PhysxSchema.PhysxConvexHullCollisionAPI.Apply(prim)
-                    hull.CreateHullVertexLimitAttr(64)
+                    hull.CreateHullVertexLimitAttr(255 if rig.configure()["preview_hulls"] else 64)
                     hull.CreateMinThicknessAttr(0.0001)
                     col = PhysxSchema.PhysxCollisionAPI.Apply(prim)
                     col.CreateContactOffsetAttr(0.0003)

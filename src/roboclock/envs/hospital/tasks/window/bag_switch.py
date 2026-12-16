@@ -23,4 +23,11 @@ class SequentialBagSwitch(ProcessWindowTask):
 
     def gen_instruction(self):
         width = self.window_close - self.window_open
+        if self.spec.window_grace:
+            return (
+                "Watch the blue BAG 1 reach its green END mark. Turn the black selector pointer "
+                "a quarter turn from BAG 1 to the amber BAG 2 port before the drip chamber runs dry. "
+                f"The switch window lasts {width:g} seconds. Easy accepts a completed switch "
+                f"up to {self.spec.window_grace:g} s either side of the window."
+            )
         return f"{self.instruction} The switch window lasts {width:g} seconds."

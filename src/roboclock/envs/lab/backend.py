@@ -728,6 +728,17 @@ class IsaacBackend:
                 UsdPhysics.CollisionAPI(prim).CreateCollisionEnabledAttr(enabled)
 
     def command(self, command):
+        # The tube's equipment update only draws the liquid and lamp. Other
+        # equipment commands can drive physical motors and must run every tick.
+        display_only = command.kind in {"liquid_visual", "bath_visual", "safety_visual", "hotplate_visual"} or (
+            command.kind == "equipment_visual" and getattr(self.task, "tube_task", False)
+        )
+        if display_only and self.rig_cameras is not None and self.rig_cameras.sync_settings is not None:
+            self.rig_cameras.pending_visuals[command.kind] = command
+            return
+        self._apply_command(command)
+
+    def _apply_command(self, command):
         if command.kind == "liquid_visual":
             self.liquid_scene.update(command.value)
         elif command.kind == "hotplate_visual":
@@ -798,7 +809,8 @@ class IsaacBackend:
             self._cached_state = measure_liquid(self, self.config["sim"]["physics_dt"])
             return
         forces = self.arm_contacts.get_contact_force_matrix(dt=self.config["sim"]["physics_dt"])
-        colliding = inter_arm_collision or bool(np.any(np.linalg.norm(forces, axis=-1) > 0.5))
+        arm_hits = np.linalg.norm(forces, axis=-1) > 0.5
+        colliding = inter_arm_collision or bool(arm_hits.any())
         secondary_clutter_contact = False
         if colliding and not self.last_collision:
             self.collision_count += 1
@@ -806,20 +818,21 @@ class IsaacBackend:
             secondary_forces = self.secondary_contacts.get_contact_force_matrix(
                 dt=self.config["sim"]["physics_dt"]
             )
-            colliding |= bool(np.any(np.linalg.norm(secondary_forces, axis=-1) > 0.5))
+            secondary_hits = np.linalg.norm(secondary_forces, axis=-1) > 0.5
+            colliding |= bool(secondary_hits.any())
             indices = getattr(self, "secondary_clutter_filter_indices", [])
             secondary_clutter_contact = bool(
-                indices and np.any(np.linalg.norm(secondary_forces[:, indices], axis=-1) > 0.5)
+                indices and secondary_hits[:, indices].any()
             )
             if (
                 colliding
                 and not self.last_collision
                 and not inter_arm_collision
-                and not np.any(np.linalg.norm(forces, axis=-1) > 0.5)
+                and not arm_hits.any()
             ):
                 self.collision_count += 1
         clutter_contact = secondary_clutter_contact or bool(
-            self.clutter and np.any(np.linalg.norm(forces[:, -len(self.clutter) :], axis=-1) > 0.5)
+            self.clutter and arm_hits[:, -len(self.clutter) :].any()
         )
         if clutter_contact and not self._last_clutter_contact:
             self.clutter_robot_contact_count += 1
@@ -866,12 +879,32 @@ class IsaacBackend:
             for i, path in enumerate(self.secondary_sample_contacts.prim_paths)
         }
         self.grasp_owners = {}
+        batch = self.config["sim"].get("teleop_realtime", False) and len(self.objects) > 1
+        batch = batch and self.grasps.minimum_time > 1e-9
+        if batch:
+            # The force view spans the same bodies. Its row order is independent of the layout.
+            positions, orientations = self.contacts.get_world_poses()
+            velocities = self.contacts.get_velocities()
+        # Reuse both contact matrices for touch and grasp tests.
+        norms = np.linalg.norm(forces, axis=-1)
+        norms2 = np.linalg.norm(forces2, axis=-1)
+        touch = norms > 0.05
+        if batch:
+            threshold = self.grasps.force_threshold
+            both = (norms[:, :2] > threshold).all(axis=1)
+            both2 = (norms2[:, :2] > threshold).all(axis=1)
+        primary_touch = touch[:, :3].any(axis=1)
+        secondary_touch = (norms2 > 0.05).any(axis=1)
         objects = {}
         for name, body in self.objects.items():
-            position, orientation = body.get_world_pose()
             row = rows[name]
-            contacts = np.linalg.norm(forces[row], axis=-1) > 0.05
-            velocity = body.get_linear_velocity().copy()
+            if batch:
+                position, orientation = positions[row], orientations[row]
+                velocity = velocities[row, :3].copy()
+            else:
+                position, orientation = body.get_world_pose()
+                velocity = body.get_linear_velocity().copy()
+            contacts = touch[row]
             previous_position = self._previous_object_positions.get(name)
             measured_velocity = (
                 velocity
@@ -880,37 +913,48 @@ class IsaacBackend:
             )
             self._previous_object_positions[name] = position.copy()
             radius, height = self.layout.dimensions[name]
-            grasped, relative_speed = self.grasps.update(
-                name,
-                forces[row, :2],
-                q[6] + q[7],
-                position,
-                ee,
-                measured_velocity,
-                tool_velocity,
-                radius,
-                height,
-                elapsed,
-            )
-            grasped2, speed2 = self.grasps.update(
-                ("right", name),
-                forces2[rows2[name], :2],
-                q2[6] + q2[7],
-                position,
-                ee2,
-                measured_velocity,
-                velocity2,
-                radius,
-                height,
-                elapsed,
-            )
+            # A missing fingertip immediately breaks the continuous hold.
+            # Only the owning hand (left by default) contributes relative speed.
+            if batch and not both[row]:
+                self.grasps.durations[name] = 0.0
+                grasped = False
+                relative_speed = float(np.linalg.norm(measured_velocity - tool_velocity))
+            else:
+                grasped, relative_speed = self.grasps.update(
+                    name,
+                    forces[row, :2],
+                    q[6] + q[7],
+                    position,
+                    ee,
+                    measured_velocity,
+                    tool_velocity,
+                    radius,
+                    height,
+                    elapsed,
+                    norms=norms[row, :2],
+                )
+            if batch and not both2[rows2[name]]:
+                self.grasps.durations["right", name] = 0.0
+                grasped2 = False
+            else:
+                grasped2, speed2 = self.grasps.update(
+                    ("right", name),
+                    forces2[rows2[name], :2],
+                    q2[6] + q2[7],
+                    position,
+                    ee2,
+                    measured_velocity,
+                    velocity2,
+                    radius,
+                    height,
+                    elapsed,
+                    norms=norms2[rows2[name], :2],
+                )
+                if grasped2:
+                    relative_speed = speed2
             if grasped or grasped2:
                 self.grasp_owners[name] = 0 if grasped else 1
-            if grasped2:
-                relative_speed = speed2
-            hand_contact = bool(
-                np.any(contacts[:3]) or np.any(np.linalg.norm(forces2[rows2[name]], axis=-1) > 0.05)
-            )
+            hand_contact = bool(primary_touch[row] or secondary_touch[rows2[name]])
             surfaces = frozenset(key for i, key in enumerate(self.surface_paths) if contacts[4 + i])
             objects[name] = ObjectState(
                 position.copy(),

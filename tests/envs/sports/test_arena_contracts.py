@@ -290,6 +290,8 @@ def test_one_card_of_two_is_neither_physical_nor_on_time():
     t.update(cups_state(t, 3.5 + WINDOW - 0.01))
     assert not t.done  # armed from T_medium, but the card was less than the window ago
     t.update(cups_state(t, 3.5 + WINDOW + 0.01))
+    assert not t.done
+    t.update(cups_state(t, t.c["preparation"] + 4 * T_O + .01))
     result = t.result()
     assert t.done and t.termination_reason == "stall"
     assert not result["physical_success"] and not result["temporal_success"]
@@ -359,7 +361,7 @@ def test_arm_graze_is_reported_but_not_a_collision():
 def test_stall_stop_without_cards():
     t = cups_task()
     start = t.c["preparation"]
-    stop = start + max(2 * T_O, WINDOW)  # armed at T_medium, then the window from the start
+    stop = start + max(4 * T_O, WINDOW)  # Easy has its whole budget
     t.update(cups_state(t, stop - 0.01, one_support=True))
     assert not t.done
     t.update(cups_state(t, stop + 0.01, one_support=True))

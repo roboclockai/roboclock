@@ -44,10 +44,11 @@ def test_episode_is_the_same_at_every_difficulty(task_id):
     config = load_config()
     specs = {tier: make_task(task_id, tier, 11, config).spec for tier in throughput.TIERS}
     for tier, spec in specs.items():
-        assert replace(spec, difficulty="medium") == specs["medium"]
+        assert replace(spec, difficulty="medium", max_time=specs["medium"].max_time) == specs["medium"]
         assert (spec.position_tolerance, spec.orientation_tolerance) == (0.018, 0.2)
         t_o = throughput.oracle_time("lab", task_id, spec.num_samples)
-        assert spec.max_time == pytest.approx(throughput.horizon(t_o)) == pytest.approx(5 * t_o)
+        key = ("lab", task_id) if tier == "easy" else None
+        assert spec.max_time == pytest.approx(throughput.horizon(t_o, easy_task=key))
         assert spec.required_rate is None
     tasks = [make_task(task_id, tier, 11, config) for tier in ("easy", "hard")]
     layouts = [make_layout(task, config) for task in tasks]
@@ -86,6 +87,8 @@ def test_instruction_states_no_seconds_and_no_rate(task_id, task_factory):
 def test_temporal_per_tier_from_t_q(task_factory, task_id, finish, tiers):
     task = task_factory(task_id)
     t_o = task.oracle_time
+    if finish == 4.2 and task_id in ("C2", "C3"):
+        tiers = {**tiers, "easy": True}
     seat_in_sequence(task, finish * t_o)
     result = task.metrics()
     assert result["t_q_s"] == task.completion_time == pytest.approx(finish * t_o + 0.2, abs=0.02)
@@ -163,7 +166,7 @@ def test_all_done_ends_after_settling(task_factory, task_id):
 
 
 def test_stall_stop_after_t_medium(task_factory):
-    task = task_factory("C3")
+    task = task_factory("C3", difficulty="medium")
     t_o = task.oracle_time
     names = list(task.layout.objects)
     seat(task, names[:3], at=1.0)
@@ -184,7 +187,7 @@ def test_stall_stop_after_t_medium(task_factory):
 
 
 def test_stall_is_not_armed_before_t_medium(task_factory):
-    task = task_factory("C1")
+    task = task_factory("C1", difficulty="medium")
     state = snapshot(task)
     task.time = throughput.MULTIPLIER["medium"] * task.oracle_time - 0.05
     task.observe(state, 0.01)

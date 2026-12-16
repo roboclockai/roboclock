@@ -40,11 +40,12 @@ PROFILES = {
 }
 
 
-def ward_horizon(task_id: str) -> float:
-    """Ward C1-C4 episode length H = throughput.horizon(t_o), the same at every difficulty."""
+def ward_horizon(task_id: str, difficulty=None) -> float:
+    """Ward C1-C4 episode length H = throughput.horizon(t_o), including the Easy budget when selected."""
     from roboclock.evaluation import throughput
 
-    return round(throughput.horizon(throughput.oracle_time("hospital", task_id)), 6)
+    key = ("hospital", task_id)
+    return throughput.horizon(throughput.oracle_time(*key), easy_task=key if difficulty == "easy" else None)
 
 
 def _check_range(value, label):
@@ -185,6 +186,7 @@ class EpisodeSpec:
     required_rate_per_min: float | None = None  # unused, kept like the six above
     required_accuracy: float | None = None  # C tasks: sets the allowed final misplacements
     oracle_time: float | None = None  # ward C1-C4: frozen t_o (roboclock.evaluation.throughput)
+    window_grace: float = 0.0  # A2/A3 scoring only, seconds either side of the visible band
 
 
 def sample_episode(task_id: str, difficulty: str, seed: int, config: dict) -> EpisodeSpec:
@@ -205,6 +207,7 @@ def sample_episode(task_id: str, difficulty: str, seed: int, config: dict) -> Ep
         for u, key in zip(draws, TASK_QUANTITIES[task_id])
         for lo, hi in [level[key]]
     }
+    is_easy = difficulty == "easy"
     lo, hi = task["num_items_range"]
     count = int(lo + min(int(count_u * (hi - lo + 1)), hi - lo))
     event = float(
@@ -225,7 +228,7 @@ def sample_episode(task_id: str, difficulty: str, seed: int, config: dict) -> Ep
         fields["orientation_tolerance"] = config["difficulty"]["medium"]["orientation_tolerance"]
         fields["required_accuracy"] = task.get("required_accuracy")
         fields["oracle_time"] = throughput.oracle_time("hospital", task_id)
-        fields["max_time"] = ward_horizon(task_id)
+        fields["max_time"] = ward_horizon(task_id, difficulty)
         return EpisodeSpec(task_id, difficulty, seed, **fields)
     if task.get("bedside_profile") == "bedside":
         # A4 and B4-B6 may issue their instruction at a fixed time (instruction_time, e.g. right after the
@@ -239,6 +242,8 @@ def sample_episode(task_id: str, difficulty: str, seed: int, config: dict) -> Ep
             fields["event_time"] + max(12.0, values["response_limit"] + 4.0),
         )
     elif task.get("window_profile") == "process":
+        if is_easy and task_id == "A2":
+            fields["window_grace"] = 0.5
         # Ward A1-A2: the monitored quantity enters its band at a seeded time (the same for every
         # level of a seed) and leaves it window_width later; the episode shows a short tail after.
         # With `fill_lead_range` (A1) the process starts only when the robot opens the device: the
@@ -261,6 +266,9 @@ def sample_episode(task_id: str, difficulty: str, seed: int, config: dict) -> Ep
         lo, hi = task["first_beat_range"]
         first = float(lo + (hi - lo) * start_u)
         period, half = float(task["beat_period"]), values["window_width"] / 2
+        if is_easy and task_id == "A3":
+            count = fields["num_items"] = 2
+            fields["window_grace"] = 0.5
         fields["windows"] = tuple(
             (first + k * period - half, first + k * period + half) for k in range(count)
         )

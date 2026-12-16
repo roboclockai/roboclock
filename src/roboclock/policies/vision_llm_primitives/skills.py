@@ -621,12 +621,21 @@ class Skills:
         `notes`; Failed when the pose is out of reach or the fingers close under min_opening."""
         rotation, along = self.approach_frame(i, point, approach, yaw)
         route = self.reach(i, point - along * self.q("standoff"), rotation, "the approach pose")
+        yield from self.take_route(i, point, depth, rotation, route, notes)
+
+    def advance_to_grip(self, i, point, depth, rotation, route, notes):
+        along = rotation[:, 2]
         yield from self.travel(i, None, fingers=self.args.get("opening", 2 * self.finger_max) / 2, route=route)
         contact, residual = yield from self.travel(i, point + along * depth, rotation, speed=self.q("approach_speed"), guard=True)
         if contact is not None:
             notes.append(f"stopped on contact {np.linalg.norm(point + along * depth - contact):.3f} m short")
         notes.append(self.reach_note(residual))
         notes.append(self.orientation_note(i, rotation))
+        return contact
+
+    def take_route(self, i, point, depth, rotation, route, notes):
+        """Execute a checked approach, then advance under guard and close."""
+        yield from self.advance_to_grip(i, point, depth, rotation, route, notes)
         width, applied, asked = yield from self.close(i)
         limited = f" of the {asked:.3f} m asked (finger command limit {self.finger_min:.3f} m)" if applied < asked - 1e-4 else ""
         notes.append(f"closed: opening {width:.3f} m, squeezed {applied:.3f} m per finger{limited}")
@@ -912,6 +921,11 @@ class Skills:
             f"(asked {math.degrees(angle):.0f}) and ended at {np.round(after[:3, 3], 3).tolist()}"
         )
 
+    def take_for_turn(self, i, call, notes):
+        approach = call["args"].get("approach", "front")
+        point, depth, yaw = self.refined(call, "target", approach, 0.01, notes)
+        yield from self.take(i, point, approach, depth, yaw, notes)
+
     def skill_turn(self, call, notes):
         i, args = self.arm(call), call["args"]
         hinge, pivot = args.get("hinge"), call["points"].get("pivot")
@@ -934,9 +948,7 @@ class Skills:
             yield from self.travel(i, self.tool(i)[:3, 3], turned)
             achieved = Rotation.from_matrix(self.arms[i].tool_pose(self.measured(i))[:3, :3] @ start[:3, :3].T)
             return f"the measured hand turned {math.degrees(achieved.magnitude()):.0f} deg; gripper unchanged, opening {self.width(i):.3f} m"
-        approach = args.get("approach", "front")
-        point, depth, yaw = self.refined(call, "target", approach, 0.01, notes)
-        yield from self.take(i, point, approach, depth, yaw, notes)
+        yield from self.take_for_turn(i, call, notes)
         rotation = self.tool(i)[:3, :3]
         along = rotation[:, 2].copy()
         # Counterclockwise as seen looking along the fingers is a rotation about -along.

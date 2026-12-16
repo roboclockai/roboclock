@@ -153,7 +153,12 @@ class IndustryEnv(BenchmarkEnv):
         output = self.workdir / f"task{number}-seed{self.task.spec.seed}"
         output.mkdir(parents=True, exist_ok=True)
         previous = rig.configure()
-        rig.configure(no_render=self.no_render, realtime=self.preview.enabled)
+        # Keep the GPU-compatible collision partition in both Easy entry points.
+        rig.configure(
+            no_render=self.no_render,
+            realtime=self.preview.enabled,
+            preview_hulls=self.preview.enabled and self.task.spec.difficulty != "easy",
+        )
         try:
             self.scene = self.native.make_scene(output, resolved)
         finally:
@@ -175,9 +180,10 @@ class IndustryEnv(BenchmarkEnv):
         # policy calls it.
         self.native_controller = self.native.load()[1](self.scene, "nominal") if self.oracle else None
         MinimalContext(self.scene, number, output)
-        if self.native.readback_cache:
+        if self.native.readback_cache or self.preview.enabled:
             self.scene.dual.native_readback_cache_enabled = True
         self.monitor = MONITORS[number](self.scene, resolved, self.native)
+        self.monitor.difficulty = self.task.spec.difficulty
         self.physics_steps = 0
         self.max_physics_steps = round(self.task.spec.max_time * hz)
         self._cue = getattr(self.scene, "cue_state", None)
@@ -266,6 +272,10 @@ class IndustryEnv(BenchmarkEnv):
             # Throughput tasks observe once more after the last step, before scoring.
             self.native_observation = self.scene.observe()
         self.task.record(self.monitor.outcome(self.native_observation))
+        if self.task.spec.difficulty == "easy" and self.task.spec.task_id == "A2":
+            self.task.carrier_angle_deg = self.native_observation["carrier_angle_deg"]
+        elif self.task.spec.difficulty == "easy" and self.task.spec.task_id == "B3":
+            self.task.bearing_inside = self.monitor.inside(self.native_observation)
         self.task.event_log = [
             dict(time=v["time_s"] if isinstance(v, dict) else v, type=k)
             for k, v in sorted(

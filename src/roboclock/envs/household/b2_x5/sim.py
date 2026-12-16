@@ -138,6 +138,9 @@ class Oracle:
         self.vmax = 0.
         self.done_flag = False
         self.peg_t = None
+        self.easy_drag = self.spec.difficulty == "easy"
+        self.drag_start = None
+        self.drag_phase = None
         self.offset = self.spec.offset('board')  # the seed's layout: board, objects and pegs moved as one
         self.turn = R.from_euler('z', self.offset[2], degrees=True)
         self.heading = self.turn.apply([*D, 0.])[:2]  # rolling direction
@@ -150,8 +153,10 @@ class Oracle:
         for name in NAMES:
             for path, (p, r) in ((ROOT[name], object_pose(name, self.deg)), (ROOT[name]+'Peg', peg_pose(name, self.deg))):
                 P.pose(stage.GetPrimAtPath(path), place(p, self.offset, TOE), self.turn*r)
-        self.obj = {n: world.scene.add(RigidPrim(ROOT[n], name=n, reset_xform_properties=False, track_contact_forces=True,
-                                                 contact_filter_prim_paths_expr=[JAWS], max_contact_count=64)) for n in NAMES}
+        self.objects = world.scene.add(RigidPrim(
+            [ROOT[n] for n in NAMES], name='rolling_objects', reset_xform_properties=False,
+            track_contact_forces=True, contact_filter_prim_paths_expr=[JAWS]*len(NAMES), max_contact_count=64*len(NAMES)))
+        self.target_index = NAMES.index(self.name)
         self.peg = world.scene.add(RigidPrim(ROOT[self.name]+'Peg', name='peg', reset_xform_properties=False))
         self.peg0 = place(peg_pose(self.name, self.deg)[0], self.offset, TOE)
         self.peg_axis = (self.turn*slope_rotation(self.deg)).apply([0, 0, 1])
@@ -159,6 +164,25 @@ class Oracle:
     def appliance_step(self, stage):
         if self.t < self.spec.release_time:
             return
+        if self.easy_drag:
+            # Slow only the released object on the board. Keep the original slope and
+            # free coast on the counter so that an unattended ball can still fall.
+            p = self.state[self.name]['p'][:2]
+            if self.drag_start is None:
+                self.drag_start = p.copy()
+                api = PhysxSchema.PhysxRigidBodyAPI(stage.GetPrimAtPath(ROOT[self.name]))
+                self.drag_attr = api.GetLinearDampingAttr()
+                self.original_drag = self.drag_attr.Get()
+            # Allow a visible start, then slow the middle of the slope. Ease
+            # off before the toe so an unattended object still rolls off.
+            distance = (p - self.drag_start) @ self.heading
+            phase = 0 if distance < .02 else 1 if distance < .17 else 2 if distance < .215 else 3
+            if phase != self.drag_phase:
+                self.drag_phase = phase
+                base = 4.5 if self.name == 'egg' else 5.5
+                self.drag_attr.Set((base, 17., base, self.original_drag)[phase])
+                if phase == 3:
+                    self.easy_drag = False
         if self.peg_t is None:
             self.peg_t = self.t
             self.event('peg_released', self.t, object=self.name)
@@ -169,15 +193,14 @@ class Oracle:
 
     def measure(self, t, dt):
         self.t = t
-        rows = {}
-        for n in NAMES:
-            p, _ = self.obj[n].get_world_poses()
-            rows[n] = dict(p=np.asarray(p)[0].copy(), v=np.asarray(self.obj[n].get_linear_velocities())[0].copy())
+        p, _ = self.objects.get_world_poses()
+        v = self.objects.get_linear_velocities()
+        rows = {n: dict(p=p[i].copy(), v=v[i].copy()) for i, n in enumerate(NAMES)}
         if 'p0' not in G or G.get('task') is not self.task:
             G.update(task=self.task, p0={n: rows[n]['p'].copy() for n in NAMES})
         self.state = rows
         me = rows[self.name]
-        f = np.linalg.norm(np.asarray(self.obj[self.name].get_contact_force_matrix(dt=dt))[0], axis=-1)  # left P, N, right P, N
+        f = np.linalg.norm(np.asarray(self.objects.get_contact_force_matrix(dt=dt))[self.target_index], axis=-1)
         self.jaw = f[:2]  # the oracle's own (left) hand: upper jaw (P), lower jaw (N)
         self.peak = max(self.peak, float(f.max()))  # judged: any jaw of either arm
         r = OBJECTS[self.name]['d']/2

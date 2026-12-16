@@ -281,6 +281,8 @@ def main(argv=None):
             # D = L + delta. The episode records all three (roboclock.evaluation.ablations).
             args.control_delay = [budget + args.interface_delay for budget in budgets]
         tasks = _selection(args.task, task_registry(args.env))
+        from roboclock.practice import canonical_difficulty
+        args.difficulty = ",".join(dict.fromkeys(map(canonical_difficulty, args.difficulty.split(","))))
         difficulties = _selection(args.difficulty, spec.difficulties)
         if args.command in ("smoke", "render") and (len(tasks) != 1 or len(difficulties) != 1):
             raise ValueError("smoke/render require exactly one task and difficulty")

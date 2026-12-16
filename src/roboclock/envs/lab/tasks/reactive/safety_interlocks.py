@@ -49,6 +49,7 @@ class SafetyInterlock(ReactiveTask):
         obj = state.objects["sample_0"]
         self.controls = dict(state.controls)
         self.secured = bool(self.controls.get("secured", False))
+        self.check_early_contact(obj, dt, actuated=self.secured)
         if self.initial_robot_state is None:
             self.initial_robot_state = self.previous or state
         if self.event_time is None:
@@ -62,16 +63,14 @@ class SafetyInterlock(ReactiveTask):
                     orientation_error(state.ee_orientation, self.initial_robot_state.ee_orientation)
                 ),
             )
-            # Moving before the alarm (e.g. hovering over the actuator) is allowed; only touching
-            # or securing the actuator early is a violation. The drift is kept as a metric.
-            if obj.robot_contact or self.secured:
-                self.violation("pre_event_action")
+            # A contact that spans the opening alarm is not an incidental graze.
             if (
                 self.task_id == "B5"
                 and self.fault_release_time is not None
                 and self.controls.get("opening_reached", False)
             ):
                 self.event_time = self.time
+                self.check_early_contact(obj, dt)
                 self.event_log.append({"time": self.time, "type": "door_open_alarm"})
             else:
                 return

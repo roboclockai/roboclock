@@ -1,7 +1,7 @@
 """Run a persistent, selectable teleop session with one Isaac runtime."""
 
+from roboclock import practice
 import argparse
-import os
 import time
 import traceback
 from contextlib import closing
@@ -22,10 +22,8 @@ def serve(runtime, server, current, root):
         difficulty, seed = current["difficulty"], current["seed"]
         server.begin_loading(current)
         try:
-            plan = episode_plan([task], [difficulty], [seed], environment=domain)
-            policy = "roboclock.policies.teleop.policy:make_realtime"
-            with closing(create_env(domain, task, difficulty, runtime=runtime, depth=True, teleop_realtime=True)) as env:
-                evaluate(env, plan, policy, root / domain / uuid4().hex, inference_latency="zero")
+            with practice.session(domain, task, difficulty == "easy"):
+                run_episode(runtime, root, domain, task, difficulty, seed)
         except SwitchTask:
             pass
         except Exception as exc:
@@ -36,6 +34,13 @@ def serve(runtime, server, current, root):
         current = server.pending_task or current
 
 
+def run_episode(runtime, root, domain, task, difficulty, seed):
+    plan = episode_plan([task], [difficulty], [seed], environment=domain)
+    policy = "roboclock.policies.teleop.policy:make_realtime"
+    with closing(create_env(domain, task, difficulty, runtime=runtime, depth=True, teleop_realtime=True)) as env:
+        evaluate(env, plan, policy, root / domain / uuid4().hex, inference_latency="zero")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--domain", default="lab")
@@ -44,7 +49,7 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     options = catalog()
     current = selection(options, vars(parser.parse_args()))
-    server = get_server(int(os.getenv("TELEOP_PORT", "8765")))
+    server = get_server()
     server.catalog = options
     server.begin_loading(current)
     with IsaacRuntime(headless=True) as runtime:

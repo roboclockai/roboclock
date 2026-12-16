@@ -234,7 +234,8 @@ class IsolationScene:
                 self.events["temporal_success"] = self.success
         else:
             self.closed_since = None
-        if not started and abs(angle) > np.deg2rad(2):
+        early_limit = 4.5 if self.resolved.get("difficulty") == "easy" else 2.0
+        if not started and abs(angle) > np.deg2rad(early_limit):
             self.events.setdefault("pre_event_motion_s", t)
         self.leaking = bool(started and angle < np.deg2rad(self.resolved["closed_threshold_deg"]))
         # Process-only moving points: emitted by leak state, stopped by measured

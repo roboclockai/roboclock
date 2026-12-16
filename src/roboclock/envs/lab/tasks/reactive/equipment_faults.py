@@ -225,6 +225,13 @@ class UnstableTestTube(ReactiveTask):
         from roboclock.envs.lab.tube_liquid import TubeLiquid
 
         self.liquid = TubeLiquid()
+        self.practice = spec.difficulty == "easy"
+
+    @property
+    def terminated(self):
+        if self.practice and ("sample_spilled" in self.physical_failures or "late_reaction" in self.violations):
+            return True
+        return super().terminated
 
     def trigger_event(self):
         # The reaction window starts at measured near-fall tilt, not fault onset.
@@ -262,6 +269,7 @@ class UnstableTestTube(ReactiveTask):
         self.tilt = upright_error(obj.orientation)
         self.max_tilt = max(self.max_tilt, self.tilt)
         self.trigger_event()
+        self.check_early_contact(obj, dt, actuated=obj.grasped)
         if self.event_time is None:
             if self.waiting_ee is None:
                 self.waiting_ee = state.ee_position.copy()
@@ -269,9 +277,6 @@ class UnstableTestTube(ReactiveTask):
             self.maximum_pre_event_ee_displacement = max(
                 self.maximum_pre_event_ee_displacement, displacement
             )
-            # Reaching toward the tube before the warning tilt is allowed; grasping or touching it is not.
-            if obj.grasped or obj.robot_contact:
-                self.violation("pre_event_action")
             return
         if (
             self.liquid.spilled_ml >= self.liquid.spill_limit_ml

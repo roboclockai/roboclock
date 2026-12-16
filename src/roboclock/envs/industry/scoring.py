@@ -427,8 +427,15 @@ class IsolationMonitor(Monitor):
             violations.append("valve never confirmed closed after the leak")
         elif response > self.resolved["response_deadline_s"]:
             violations.append(f"closed {response:.2f}s after leak onset (> {self.resolved['response_deadline_s']} s)")
+        physical = s.physical_completed and o["closed"] and not o["leaking"]
+        if self.resolved.get("difficulty") == "easy":
+            # The task requires release and a spill below the tray mark.
+            # Match the native scene's contact threshold at the final observation.
+            released = max(o["finger_forces_N"]) <= 0.15
+            below_limit = o["estimated_spill_l"] < self.resolved["estimated_spill_limit_l"]
+            physical = physical and released and below_limit
         return dict(
-            physical=s.physical_completed and o["closed"] and not o["leaking"],
+            physical=physical,
             temporal=bool(s.success),
             violations=violations,
             reaction_latency=response,
@@ -566,6 +573,7 @@ class ThroughputMonitor(Monitor):
 
     category = "throughput"
     task_id = None  # class ID, for the frozen oracle time
+    difficulty = None
     progress_patterns = ()  # measured_events that count as progress for the stall stop
 
     def __init__(self, *args):
@@ -618,7 +626,7 @@ class ThroughputMonitor(Monitor):
         if done and settled >= throughput.SETTLE_S - 1e-6:
             self.termination = "all_done"
         elif self.settled.since is None and throughput.stalled(  # no stall while settling
-            t, self.last_progress_time(), self.oracle_time, steps=self.progress_steps()
+            t, self.last_progress_time(), self.oracle_time, steps=self.progress_steps(), difficulty=self.difficulty
         ):
             self.termination = "stall"
 

@@ -59,7 +59,7 @@ def test_stream_task_keeps_its_schedule_and_horizon():
         spec = make_task("C3", level, 0).spec
         timing = spec.timing
         assert timing["deadlines"][0] == timing["preparation"]
-        assert spec.max_time == pytest.approx(1.25 * timing["deadlines"][-1])
+        assert spec.max_time == pytest.approx(132.0 if level == "easy" else 1.25 * timing["deadlines"][-1])
         assert "served late" in spec.instruction
 
 

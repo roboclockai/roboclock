@@ -44,6 +44,13 @@ class BagValveVentilation(HospitalTask):
     def __init__(self, spec):
         super().__init__(spec)
         self.windows = tuple(spec.windows)
+        # The VENT TIMER keeps the original cue. Only scoring, missed breaths
+        # and the end of the final window use the extra practice margin.
+        self.scoring_windows = tuple(
+            (start - spec.window_grace, end + spec.window_grace) for start, end in self.windows
+        )
+        if any(a[1] >= b[0] for a, b in zip(self.scoring_windows, self.scoring_windows[1:])):
+            raise ValueError("Breath scoring windows must not overlap")
         self.beats = tuple((start + end) / 2 for start, end in self.windows)
         if len(self.beats) > 1:
             self.period = self.beats[1] - self.beats[0]
@@ -55,6 +62,14 @@ class BagValveVentilation(HospitalTask):
 
     def gen_instruction(self):
         width = self.windows[0][1] - self.windows[0][0]
+        if self.spec.window_grace:
+            return (
+                f"Deliver {len(self.windows)} breaths to the manikin. Watch the VENT TIMER. "
+                f"When SQUEEZE appears, press the bag fully once and let it refill. "
+                f"Each green band lasts {width:g} seconds and repeats every {self.period:g} seconds. "
+                f"Full compression counts up to {self.spec.window_grace:g} s before or after each "
+                "band. Missing a band or squeezing twice fails the rhythm."
+            )
         return (
             f"{self.instruction} Deliver {len(self.windows)} breaths; the green band is "
             f"{width:g} seconds wide."
@@ -86,10 +101,11 @@ class BagValveVentilation(HospitalTask):
         half = (self.windows[0][1] - self.windows[0][0]) / 2
         return self.period / 2 - half, self.period / 2 + half
 
-    def current_window(self, time=None):
-        """Index of the window that is open at `time`, or None."""
+    def current_window(self, time=None, *, scoring=False):
+        """Index of the visible band or, for grading, the band including its grace period."""
         t = self.time if time is None else time
-        for index, (start, end) in enumerate(self.windows):
+        windows = self.scoring_windows if scoring else self.windows
+        for index, (start, end) in enumerate(windows):
             if start - EPS <= t <= end + EPS:
                 return index
         return None
@@ -100,7 +116,7 @@ class BagValveVentilation(HospitalTask):
         if self.event_time is None and self.time + EPS >= self.window_open:
             self.event_time = self.time
             self.event_log.append({"time": self.time, "type": "window_open"})
-        for index, (_, end) in enumerate(self.windows):
+        for index, (_, end) in enumerate(self.scoring_windows):
             if index not in self.served and index not in self.missed and self.time > end + EPS:
                 self.missed.add(index)
                 self.violation("missed_window", self.time - end)
@@ -123,7 +139,7 @@ class BagValveVentilation(HospitalTask):
 
     def _settled(self):
         last = len(self.windows) - 1
-        return last in self.served or self.time > self.windows[last][1] + EPS
+        return last in self.served or self.time > self.scoring_windows[last][1] + EPS
 
     def evaluate(self, state, dt):
         controls = state.controls
@@ -142,14 +158,14 @@ class BagValveVentilation(HospitalTask):
         self.breath_times.append(time)
         self.record_action()
         self.attempted.add(f"breath_{number}")
-        index = self.current_window(time)
+        index = self.current_window(time, scoring=True)
         entry = {"time": time, "type": "breath_delivered", "number": number, "window": index}
         self.event_log.append(entry)
         if index is not None and index not in self.served:
             self.served[index] = time
             self.correct.add(f"breath_{number}")
             return
-        upcoming = [start for start, _ in self.windows if time < start - EPS]
+        upcoming = [start for start, _ in self.scoring_windows if time < start - EPS]
         if index is None and upcoming:
             self.violation("early_breath", upcoming[0] - time)  # between windows: too soon
         else:
@@ -180,6 +196,8 @@ class BagValveVentilation(HospitalTask):
 
     def metrics(self):
         result = super().metrics()
+        if self.spec.window_grace:
+            result["scoring_windows"] = [list(window) for window in self.scoring_windows]
         intervals = [b - a for a, b in zip(self.breath_times, self.breath_times[1:])]
         result.update(
             windows=[list(window) for window in self.windows],

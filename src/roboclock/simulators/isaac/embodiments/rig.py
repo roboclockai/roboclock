@@ -1,10 +1,17 @@
 """Native Dual ARX X5 articulation (the only robot in roboclock); no invisible proxy joints."""
 
+import inspect
+
 import numpy as np
 from scipy.spatial.transform import Rotation
 
 from .assets import asset_path
 from .kinematics import USDKinematics
+
+
+# The TCP mount and measured orientation are both rotations, so their
+# product already belongs to SO(3). Earlier SciPy lacks this fast path.
+_VALID_ROTATION = {"assume_valid": True} if "assume_valid" in inspect.signature(Rotation.from_matrix).parameters else {}
 
 
 def joint_gravity_forces(generalized, joint_count):
@@ -191,7 +198,7 @@ class RobotRig:
     def pose(self, side):
         p, q = self.tools[side].get_world_pose()
         r = Rotation.from_quat(np.roll(q, -1))
-        grasp_q = Rotation.from_matrix(r.as_matrix() @ self.tcp_rotation).as_quat()
+        grasp_q = Rotation.from_matrix(r.as_matrix() @ self.tcp_rotation, **_VALID_ROTATION).as_quat()
         return p + r.apply(self.offsets[side]), np.roll(grasp_q, 1)
 
     def width(self, side):
@@ -230,6 +237,8 @@ class RobotRig:
         target = self.command.copy()
         ids = [i for indices in self.arm_ids.values() for i in indices]
         target[ids] += gravity[ids] / self.kps[ids]
-        limits = self.robot.dof_properties
+        limits = getattr(self, "preview_limits", None)
+        if limits is None:
+            limits = self.robot.dof_properties
         target = np.clip(target, limits["lower"], limits["upper"])
         self.robot.apply_action(ArticulationAction(joint_positions=target))

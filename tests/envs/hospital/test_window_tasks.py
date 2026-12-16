@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from roboclock import practice
 from roboclock.envs.hospital.config import load_config
 from roboclock.envs.hospital.tasks.registry import TASKS, make_task
 
@@ -23,6 +24,25 @@ def opened(task):
 
 def probe(task_id, level="hard", seed=0):
     return opened(make_task(task_id, level, seed, load_config()))
+
+
+@pytest.mark.parametrize("offset,passed", [(-0.51, False), (-0.5, True), (-0.124, True),
+                                            (10.49, True), (10.51, False)])
+def test_bag_switch_grace_applies_to_all_easy(offset, passed):
+    with practice.session("hospital", "A2"):
+        task = probe("A2", "easy")
+        assert task.scoring_end - task.scoring_start == pytest.approx(11.0)
+        assert task.window_close - task.window_open == pytest.approx(10.0)
+        assert task.spec.window_grace == .5
+        assert probe("A2", "medium").spec.window_grace == 0
+        result = run("A2", task.window_open + offset, "easy")
+        assert result.physical_success and result.joint_success == passed
+        assert (result.outcome() == "in_band") == passed
+        assert "missed_window" not in result.violations or not passed
+        assert not run("A2", level="easy", moved_at=task.window_open).joint_success
+    original = probe("A2", "easy")
+    assert original.spec.window_grace == .5
+    assert run("A2", original.window_open - .124, "easy").joint_success
 
 
 def run(task_id, act_at=None, level="hard", seed=0, moved_at=None):

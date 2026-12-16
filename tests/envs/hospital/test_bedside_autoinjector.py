@@ -1,10 +1,12 @@
 """B5 anaphylaxis auto-injector: geometry, scoring and registration (not PhysX episodes)."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+from roboclock import practice
 from roboclock.envs.hospital.bedside import autoinjector
 from roboclock.envs.hospital.bedside.autoinjector import PEN_HALF, TIP_LENGTH, TIP_REST
 from roboclock.envs.hospital.config import load_config
@@ -233,6 +235,25 @@ def test_monitor_shows_a_card_for_every_reading(task):
 
 
 # --- scoring -----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("profile,action,passed", [
+    (True, "touch", True), (False, "touch", True), (True, "grasp", False),
+    (True, "move", False), (True, "press", False),
+])
+def test_practice_preparation_keeps_meaningful_early_actions(profile, action, passed):
+    with practice.session("hospital", "B5", enabled=profile):
+        task = make_task("B5", "easy", 0)
+    task.bind(make_layout(task, load_config()))
+    pen, tip = injector(task, held=action == "grasp", height=.01 if action == "move" else 0,
+                        travel=.009 if action == "press" else 0)
+    step(task, (replace(pen, robot_contact=True), tip), .2)
+    assert not task.goal_achieved and task.fire_time is None
+    assert ("early_action" in task.violations) == (not passed)
+    step(task, injector(task), task.spec.event_time - task.time + DT)
+    bring(task)
+    press(task, HOLD + .2)
+    assert task.physical_success and task.joint_success == passed
 
 
 def test_injection_held_three_seconds_in_time_is_a_joint_success(task):

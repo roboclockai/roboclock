@@ -41,6 +41,7 @@ def deadline_met(latency, limit):
 class Task:
     def __init__(self, b):
         self.b, self.c = b, b.config["freeze"]
+        self.required_stops = self.c.get("required_stops", 3)
         self.done = False
         self.events = []
         self.failures = []
@@ -96,14 +97,18 @@ class Task:
             return False
         history = list(self.motion_history)
         dt = history[-1]["time"] - history[0]["time"]
+        # Apply the same path-length test to all tools and hands together.
+        # Keep a fixed body order even if a state's mapping order changes.
+        names = list(self.bodies(s))
+        rows = [self.bodies(row) for row in history]
+        positions = np.asarray([[row[n]["position"] for n in names] for row in rows])
+        quats = np.asarray([[row[n]["orientation"] for n in names] for row in rows])
+        linear = np.linalg.norm(np.diff(positions, axis=0), axis=2).sum(axis=0) / dt
+        rotations = Rotation.from_quat(np.roll(quats.reshape(-1, 4), -1, axis=1))
+        delta = rotations[len(names):] * rotations[:-len(names)].inv()
+        angular = delta.magnitude().reshape(-1, len(names)).sum(axis=0) / dt
         okay = True
-        for n in self.bodies(s):
-            samples = [self.bodies(row)[n] for row in history]
-            positions = np.asarray([o["position"] for o in samples])
-            orientations = np.asarray([o["orientation"] for o in samples])
-            v = np.linalg.norm(np.diff(positions, axis=0), axis=1).sum() / dt
-            rotations = Rotation.from_quat(np.roll(orientations, -1, axis=1))
-            w = (rotations[1:] * rotations[:-1].inv()).magnitude().sum() / dt
+        for n, v, w in zip(names, linear, angular):
             prefix = "hand" if n.startswith("hand_") else "body"
             self.current_speeds[n] = dict(linear=float(v), angular=float(w))
             okay = (
@@ -258,7 +263,7 @@ class Task:
                     self.last_contacts.clear()
             else:
                 self.goal_since = None
-        if self.round >= c["rounds"] and len(self.reactions) >= 3 and red is None:
+        if self.round >= c["rounds"] and len(self.reactions) >= self.required_stops and red is None:
             self.done = True
         if now >= c["horizon"]:
             self.done = True
@@ -296,7 +301,7 @@ class Task:
                 "dropped_tool_right",
             )
         )
-        temporal = len(self.reactions) >= 3 and all(
+        temporal = len(self.reactions) >= self.required_stops and all(
             r["within_deadline"] and r["hold_ok"] for r in self.reactions
         )
         return dict(

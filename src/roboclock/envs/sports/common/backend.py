@@ -11,6 +11,8 @@ from roboclock.simulators.isaac.rig_view import RigView
 
 
 class SportsBackend(RigView):
+    batch_reads = False
+
     def __init__(self, runtime, config):
         self.runtime, self.config = runtime, config
         self.world = self.camera = None
@@ -233,6 +235,7 @@ class SportsBackend(RigView):
         self.camera.set_focal_length(0.022)
         self.camera.set_horizontal_aperture(0.036)
         self.camera.set_clipping_range(0.01, 10.0)
+        self._drive_targets = {}
         if task.task_id == "34":
             for drive in self.drives.values():
                 drive.GetTargetPositionAttr().Set(-0.080)
@@ -605,7 +608,10 @@ class SportsBackend(RigView):
                 up = any(
                     e["control"] == name and task.mole_active(i) for i, e in enumerate(task.events)
                 )
-                drive.GetTargetPositionAttr().Set(0.0 if up else -self.layout.controls[name].travel)
+                target = 0.0 if up else -self.layout.controls[name].travel
+                if not self.batch_reads or self._drive_targets.get(name) != target:
+                    drive.GetTargetPositionAttr().Set(target)
+                    self._drive_targets[name] = target
         while task.commands:
             command, name = task.commands.pop(0)
             if command == "fire":
@@ -622,20 +628,35 @@ class SportsBackend(RigView):
     def measure(self, dt):
         forces = self.contacts.get_contact_force_matrix(dt=self.config["sim"]["physics_dt"])
         rows = {p.rsplit("/", 1)[-1]: i for i, p in enumerate(self.contacts.prim_paths)}
+        if self.batch_reads:
+            # This contact view already spans every tool and control in row order.
+            positions, orientations = self.contacts.get_world_poses()
+            velocities = self.contacts.get_velocities()
+        magnitudes = np.linalg.norm(forces, axis=-1)
+        contacts = magnitudes > self.config["physics"]["contact_force"]
+        touching = contacts[:, :3].any(axis=1)
+        bilateral = contacts[:, :2].all(axis=1)
         ee, q = self.tool_pose()
         v = np.zeros(3) if self.previous_tool is None or dt == 0 else (ee - self.previous_tool) / dt
         self.previous_tool = ee.copy()
         from roboclock.simulators.isaac.embodiments.single import width
 
         gripper_width = width(self)
-        threshold = self.config["physics"]["contact_force"]
         objects = {}
         controls = {}
         for name, body in self.objects.items():
-            p, r = body.get_world_pose()
-            f = forces[rows[name]]
+            row = rows[name]
+            if self.batch_reads:
+                p, r = positions[row], orientations[row]
+            else:
+                p, r = body.get_world_pose()
+            f = forces[row]
             spec = self.layout.bodies[name]
-            velocity = body.get_linear_velocity().copy()
+            if self.batch_reads:
+                velocity, angular = velocities[row, :3].copy(), velocities[row, 3:].copy()
+            else:
+                velocity = body.get_linear_velocity().copy()
+                angular = body.get_angular_velocity().copy()
             prev = self.previous_positions.get(name)
             measured = velocity if prev is None or dt == 0 else (p - prev) / dt
             self.previous_positions[name] = p.copy()
@@ -643,13 +664,14 @@ class SportsBackend(RigView):
 
             previous_orientation = self.previous_orientations.get(name)
             measured_angular = (
-                body.get_angular_velocity().copy()
+                angular.copy()
                 if previous_orientation is None or dt == 0
                 else angular_velocity_from_poses(previous_orientation, r, dt)
             )
             self.previous_orientations[name] = r.copy()
             grasped, _ = self.grasps.update(
-                name, f[:2], gripper_width, p, ee, measured, v, spec.radius, spec.height, dt
+                name, f[:2], gripper_width, p, ee, measured, v, spec.radius, spec.height, dt,
+                norms=magnitudes[row, :2],
             )
             objects[name] = {
                 "position": p.copy(),
@@ -657,19 +679,22 @@ class SportsBackend(RigView):
                 "velocity": measured,
                 "solver_velocity": velocity,
                 "angular_velocity": measured_angular,
-                "solver_angular_velocity": body.get_angular_velocity().copy(),
+                "solver_angular_velocity": angular,
                 "grasped": grasped,
-                "robot_contact": bool(np.any(np.linalg.norm(f[:3], axis=-1) > threshold)),
-                "supported": bool(np.any(np.linalg.norm(f[3:], axis=-1) > threshold)),
+                "robot_contact": bool(touching[row]),
+                "supported": bool(contacts[row, 3:].any()),
                 "contact_force": float(np.linalg.norm(f[:3])),
                 "finger_contact_forces": f[:2].copy(),
                 "gripper_width": gripper_width,
             }
         for name, body in self.controls.items():
-            p, r = body.get_world_pose()
+            row = rows[name]
+            if self.batch_reads:
+                p, r = positions[row], orientations[row]
+            else:
+                p, r = body.get_world_pose()
             spec = self.layout.controls[name]
-            f = forces[rows[name]]
-            contact = bool(np.any(np.linalg.norm(f[:3], axis=-1) > threshold))
+            contact = bool(touching[row])
             if spec.kind == "twist":
                 rotation = rotation_matrix(r)
                 travel = float(np.arctan2(rotation[1, 0], rotation[0, 0]))
@@ -692,7 +717,7 @@ class SportsBackend(RigView):
                 "exposed": bool(exposed) if spec.kind == "mole" else True,
                 "contact": contact,
                 "activated": activated,
-                "bilateral": bool(np.all(np.linalg.norm(f[:2], axis=-1) > threshold)),
+                "bilateral": bool(bilateral[row]),
             }
         return {
             "objects": objects,

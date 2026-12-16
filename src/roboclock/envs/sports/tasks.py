@@ -6,6 +6,7 @@ configuration, derives the episode budget, and turns the native measured result
 into the shared result row (``results.normalize``).
 """
 
+from roboclock import practice
 import copy
 import math
 from dataclasses import dataclass, field
@@ -107,6 +108,8 @@ def native_config(task_id, difficulty="easy", seed=0, config=None):
 
         # Optional calibration override of the demand schedule (configs/c3_eager.yaml).
         c = service_config(difficulty, seed, schedule=config.get("c3_schedule"))
+    if difficulty == "easy":
+        practice.sports(task_id, c)
     check_rates(config, task_id, c)
     # Seeded station offsets from the task's own layout stream (``spatial.py``).
     spatial.apply(task_id, seed, c)
@@ -146,6 +149,7 @@ def _episode(task_id, difficulty, seed, c):
     which arm. Its numbers come from the evaluators' own constants and configuration. It
     must fit the observation space (512 characters, ``env.py``).
     """
+    short = c.get("short_round", False)
     timing = {}
     kind = native_kind(task_id)
     if task_id == "A1":
@@ -156,32 +160,36 @@ def _episode(task_id, difficulty, seed, c):
         # Lazy: the adapter module is only needed for its handoff tolerance.
         from roboclock.envs.sports.adapters.chess import RETURN_TOLERANCE
 
+        player = "Play one WHITE move" if short else "You play WHITE"
+        finish = " to finish." if short else ": BLACK gets the turn only then."
         instruction = (
-            "You play WHITE with the right X5 arm. After BLACK presses the clock, grasp the "
+            f"{player} with the right X5 arm. After BLACK presses the clock, grasp the "
             "scheduled piece, place it upright and wholly inside its destination square, "
             "release it and press your clock button within "
             f"{timing['clock_deadline']:g} s of BLACK's press. Then return the right arm to "
-            f"the joint pose it started in (every joint within {RETURN_TOLERANCE:g} rad): "
-            "BLACK gets the turn only then. Do not move other pieces, touch BLACK's button "
+            f"the joint pose it started in (every joint within {RETURN_TOLERANCE:g} rad){finish} "
+            "Do not move other pieces, touch BLACK's button "
             "or let an arm link touch the table, board, clock or pieces."
         )
     elif task_id == "B5":  # taiko (arcade kind A2)
         settings, limits = c["tasks"]["32"], c["difficulties"][difficulty]
-        timing = dict(note_window=limits["note_window"], first_note=12.0)
+        timing = dict(note_window=limits["note_window"], first_note=settings.get("first_note", 12.0))
         max_time = float(settings["max_time"])
+        pattern = "two beats, one per drum." if short else "paired notes are simultaneous."
         instruction = (
             "Pick up both sticks. LEFT is robot-left (+Y), RIGHT is robot-right (-Y). Strike "
             "each cued drum with the head of a held stick within "
-            f"{limits['note_window']:g} s before or after its note; paired notes are "
-            "simultaneous. Any other drum strike is a fault. Lift the sticks between hits. "
+            f"{limits['note_window']:g} s before or after its note; {pattern} "
+            "Any other drum strike is a fault. Lift the sticks between hits. "
             "Do not drop a stick or let an arm link touch the table, drums or stands."
         )
     elif task_id == "B1":
         settings, limits = c["tasks"]["34"], c["difficulties"][difficulty]
         timing = dict(deadline=limits["deadline"])
         max_time = float(settings["max_time"])
+        signals = "Two signals, one green and one red. " if short else ""
         instruction = (
-            "Pick up both mallets. Hit each green mole with the head of a held mallet within "
+            f"{signals}Pick up both mallets. Hit each green mole with the head of a held mallet within "
             f"{limits['deadline']:g} s of its rise, before it retracts. Never touch a red "
             "mole with a mallet or gripper. Do not drop a mallet or let an arm link touch "
             "the table, moles or stands."
@@ -217,11 +225,17 @@ def _episode(task_id, difficulty, seed, c):
                 strikes=sum(len(command["hands"]) for command in commands),
             )
             end = commands[-1]["end"]
-            instruction = (
+            cue = (
+                "One punch. Wait for GO, then hit the lit pad once with the indicated glove "
+                f"within {w['cue_response']:g} s. "
+                if short else
                 "Hit the lit pad with the indicated hand's glove within "
                 f"{w['cue_response']:g} s of each GO cue, once per cue. Do not punch during "
                 "WAIT or HOLD; during HOLD keep both gloves within "
-                f"{arena.GUARD_HOLD * 100:g} cm of guard. After a hit return that glove to "
+                f"{arena.GUARD_HOLD * 100:g} cm of guard. "
+            )
+            instruction = (
+                f"{cue}After a hit return that glove to "
                 f"guard within {w['guard_deadline']:g} s; the other glove stays within "
                 f"{arena.GUARD_OTHER * 100:g} cm of guard. Guard is the glove centre (ee "
                 f"position) within {arena.GUARD_RETURN * 100:g} cm of x {arena.GUARD_X:g}, "
@@ -267,6 +281,7 @@ def _episode(task_id, difficulty, seed, c):
         from roboclock.envs.sports.freeze import task as freeze
 
         rest = min(f["hand_linear_limit"], f["body_linear_limit"])
+        route = "One goal, one RED stop." if short else f"Complete {f['rounds']} goals."
         instruction = (
             "Grasp both pushers. On GREEN, push the puck with the indicated hand's pusher "
             "toward the next goal, keeping it on the table; the indicated hand changes once "
@@ -275,7 +290,7 @@ def _episode(task_id, difficulty, seed, c):
             "the goal counts when that hand has pushed the whole puck into it. On RED, bring "
             f"hands, pushers and puck to rest (under {rest * 100:g} cm/s) within "
             f"{f['response_limit']:g} s and hold them within "
-            f"{f['hold_translation'] * 100:g} cm until GREEN. Complete {f['rounds']} goals. "
+            f"{f['hold_translation'] * 100:g} cm until GREEN. {route} "
             "Do not drop a pusher or let an arm link hit the table or the other arm."
         )
     elif task_id == "C1":
@@ -313,6 +328,8 @@ def _episode(task_id, difficulty, seed, c):
             "that finds none is served late by the next ball you stock. Never exceed "
             f"{s['capacity']} balls in the hopper."
         )
+    if short:
+        timing["short_round"] = True
     return max_time, instruction, timing
 
 
@@ -387,6 +404,8 @@ class SportsTask:
                 k: v for k, v in document.items() if k not in ("events", "metrics", "throughput")
             },
         )
+        if self.spec.timing.get("short_round"):
+            row["sports_format"] = "short-v1"
         if native_id is not None and str(native_id) != self.task_id:
             row["legacy_task_id"] = str(native_id)
         if not isinstance(row.get("temporal_violations"), list):

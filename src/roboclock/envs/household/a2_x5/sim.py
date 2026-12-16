@@ -21,6 +21,7 @@ from scipy.spatial.transform import Rotation as R
 
 from roboclock.envs.household.a2_x5 import scene as A
 from roboclock.envs.household.a2_x5.task import POOL
+from roboclock.envs.household.x5.measurements import cube_tops
 from roboclock.envs.household.x5.scene_lib import READY_Q, H
 from roboclock.envs.household.x5.sim import physics as P
 from roboclock.envs.household.x5.sim.servo import HIGH, LOW
@@ -54,16 +55,13 @@ CUBE_CORNERS = np.array([[sx*A.CUBE_L/2, sy*A.CUBE_R, sz*A.CUBE_R/2] for sx in (
 G = {}
 
 
-def ice_level(glass_pos, glass_rot, cube_pos, cube_rot, mask):
+def ice_level(glass_pos, glass_rot, cube_pos, cube_wxyz, mask):
     """Top of the highest cube in `mask` (its oriented bounding box, in the glass frame) over the glass's inner
     height above its floor: 0 = empty, 1 = level with the rim."""
     if not np.any(mask):
         return 0.
-    tops = []
-    for p, r in zip(np.asarray(cube_pos)[mask], [cube_rot[i] for i in np.flatnonzero(mask)]):
-        rel = glass_rot.inv()*r
-        tops.append(glass_rot.inv().apply(p-glass_pos)[2]+float(rel.apply(CUBE_CORNERS)[:, 2].max()))
-    return float((max(tops)-A.GLASS_FLOOR)/(A.GLASS_RIM-A.GLASS_FLOOR))
+    tops = cube_tops(glass_pos, glass_rot, cube_pos, cube_wxyz, mask, CUBE_CORNERS)
+    return float((tops.max()-A.GLASS_FLOOR)/(A.GLASS_RIM-A.GLASS_FLOOR))
 
 
 def tool(az, el, roll=-90.):
@@ -237,7 +235,6 @@ class Oracle:
         self.jaw = jaws[:2]  # the oracle's own (right) hand
         cp, cq = self.cubes.get_world_poses()
         cp, cq = np.asarray(cp), np.asarray(cq)
-        crot = [R.from_quat([q[1], q[2], q[3], q[0]]) for q in cq]
         # Cube speed from displacement over the last 0.2 s: cubes stacked in the glass report solver velocities of
         # a few cm/s while their positions change by < 0.1 mm.
         self.hist.append((t, cp.copy()))
@@ -254,7 +251,7 @@ class Oracle:
         on_counter = (abs(self.gp[2]-H) < .006 and tilt < 8. and jaws.max() < .3  # judged: no jaw of either arm on it
                       and -.27 < self.gp[0] < .87 and -.37 < self.gp[1] < A.FRONT_Y-.01)
         self.in_glass = int(in_glass.sum())
-        self.level = ice_level(self.gp, self.gr, cp, crot, in_glass & (cv < .05))  # landed cubes, not ones falling through
+        self.level = ice_level(self.gp, self.gr, cp, cq, in_glass & (cv < .05))  # landed cubes only
         self.row = dict(paddle_deg=self.paddle_deg, glass_m=self.gp.tolist(), glass_quaternion_xyzw=self.gr.as_quat().tolist(),
                         glass_tilt_deg=tilt, jaw_N=jaws.tolist(), cube_positions=cp.round(5).tolist(), cube_speeds=cv.round(4).tolist(),
                         cube_quaternions_wxyz=cq.round(5).tolist(), ice_level=self.level, cubes_in_glass=self.in_glass, cubes_outside=int(outside.sum()), cubes_delivered=self.emitted)

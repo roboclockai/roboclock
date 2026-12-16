@@ -25,7 +25,7 @@ def start_alarm(task):
         task.observe(measured(task), 0.001)
 
 
-@pytest.mark.parametrize("task_id,window", zip(IDS, [7.28, 1.3, 1.3]))
+@pytest.mark.parametrize("task_id,window", zip(IDS, [18., 4., 4.]))
 def test_default_response_windows(task_id, window):
     assert make_task(task_id).spec.max_latency == window
 
@@ -34,7 +34,7 @@ def test_default_response_windows(task_id, window):
 # least 1.0 s.
 @pytest.mark.parametrize(
     "task_id,windows",
-    zip(IDS, [(7.28, 4.07, 2.28), (1.3, 1.14, 1.0), (1.3, 1.14, 1.0)]),
+    zip(IDS, [(18., 4.07, 2.28), (4., 1.14, 1.0), (4., 1.14, 1.0)]),
 )
 def test_tiered_response_windows(task_id, windows):
     for difficulty, window in zip(("easy", "medium", "hard"), windows):
@@ -159,3 +159,12 @@ def test_oracle_holds_original_joint_command_before_event(task_id):
     policy.reset({"joint_positions": initial.copy()})
     for drift in (0, 0.001, -0.002):
         assert np.array_equal(policy.act({"joint_positions": initial + drift}), initial)
+
+
+@pytest.mark.parametrize("task_id", IDS)
+@pytest.mark.parametrize("duration,early", [(0.004, False), (0.05, True)])
+def test_easy_requires_a_brief_graze_to_end_before_the_alarm(task_factory, task_id, duration, early):
+    task = task_factory(task_id, event_time=0.5)
+    task.observe(measured(task, contact=True), duration)
+    task.observe(measured(task, contact=False), 0.004)
+    assert ("pre_event_action" in task.violations) is early

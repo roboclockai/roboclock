@@ -140,7 +140,7 @@ class TaikoTask(SportsTask):
         interval = self.settings["interval"]
         events = [
             dict(
-                time=12.0 + i * interval,
+                time=self.settings.get("first_note", 12.0) + i * interval,
                 control=f"pad_{int(rng.integers(2))}",
                 hold=0.0,
                 valid=True,
@@ -148,7 +148,10 @@ class TaikoTask(SportsTask):
             )
             for i in range(self.settings["rounds"])
         ]
-        if self.config["v2"].get("dual_sticks"):
+        if self.settings.get("alternate_singles"):
+            # Keep both sticks in play without a simultaneous opening chord.
+            events[1]["control"] = "pad_1" if events[0]["control"] == "pad_0" else "pad_0"
+        elif self.config["v2"].get("dual_sticks"):
             # Paired notes share a timestamp; lane 0 is robot-left (+Y).
             chords = []
             for i, event in enumerate(events):

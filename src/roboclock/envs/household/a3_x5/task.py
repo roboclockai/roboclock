@@ -77,6 +77,10 @@ class PancakeFlip(X5Task):
         if s["pan_moved"]:
             self.failure("pan_moved")
         ok = "flip" in self.events and s["pancake_in_pan_released"] and s["turner_clear"]
+        if self.spec.difficulty == "easy":
+            # The first flip sets the heating score. Still require the flipped
+            # face at rest for the whole release dwell if it bounces back.
+            ok = ok and s["pancake_rotation_deg"] >= self.spec.flip_angle_deg
         if self.release_hold.step(ok, dt) >= self.spec.release_dwell:
             self.mark("settled_after_flip")
         self.done = self.physical_success or bool(self.physical_failures)

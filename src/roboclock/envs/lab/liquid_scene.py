@@ -137,6 +137,8 @@ class LiquidScene:
         self.transforms = {}
         self.liquids = {}
         self.liquid_bases = {}
+        self.funnel_levels = {}
+        self.funnel_meshes = {}
         if background_only:
             self.build_background()
             return
@@ -874,17 +876,26 @@ class LiquidScene:
             boundary = float(np.interp(remaining, cumulative, heights))
             surface = float(np.interp(remaining + data["upper_ml"], cumulative, heights))
             for name, bottom, top in [("Lower", 0.0, boundary), ("Upper", boundary, surface)]:
+                # Unchanged phase boundaries need no new mesh or material binding.
+                if self.funnel_levels.get(name) == (bottom, top):
+                    continue
                 samples = np.linspace(bottom, max(top, bottom + 0.0001), 24)
                 radii = np.interp(samples, heights, radius)
                 profile = [(0.0, bottom)] + list(zip(radii, samples)) + [(0.0, top)]
-                self.stage.RemovePrim("/World/Process/" + name)
-                self.lathe(
-                    "/World/Process/" + name,
-                    [0.50, 0.13, self.z + 0.30],
-                    profile,
-                    self.liquids[name][2],
-                    shadow=False,  # or the receiving beaker below stands in the phases' shadow
-                )
+                if name in self.funnel_meshes:
+                    from roboclock.simulators.isaac.visual_geometry import update_revolved
+
+                    update_revolved(self.funnel_meshes[name], profile)
+                else:
+                    self.stage.RemovePrim("/World/Process/" + name)
+                    self.funnel_meshes[name] = self.lathe(
+                        "/World/Process/" + name,
+                        [0.50, 0.13, self.z + 0.30],
+                        profile,
+                        self.liquids[name][2],
+                        shadow=False,  # or the receiving beaker below stands in the phases' shadow
+                    )
+                self.funnel_levels[name] = (bottom, top)
             lower_in = data.get("received_lower_ml", data["volume_ml"])
             upper_in = data.get("received_upper_ml", 0.0)
             self.level("Received", lower_in / 220 * 0.105)

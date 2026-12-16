@@ -9,6 +9,14 @@ import numpy as np
 from scipy.spatial import ConvexHull
 
 
+def contact_volumes(vertices, *, realtime):
+    """CPU preview accepts larger hulls, so split at fewer interior planes."""
+    if realtime:
+        # Keep well below the CPU cooker limit, including triangular faces.
+        return partition_convex(vertices, vertex_limit=112, face_limit=220)
+    return partition_convex(vertices)
+
+
 def partition_convex(vertices, vertex_limit=32, face_limit=60):
     vertices = np.asarray(vertices, dtype=float)
     result = []

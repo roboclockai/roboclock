@@ -28,11 +28,11 @@ def layout_for(config, level="hard", seed=0):
 
 
 def test_task_uses_this_module_and_the_sheet_window(config):
-    for level, width in zip(LEVELS, (8.0, 5.5, 3.0)):
+    for level, width in zip(LEVELS, (10.0, 5.5, 3.0)):
         task = make_task("A2", level, 0, config)
         assert task.bedside_module == "window_bags" and task.band == (95.0, 100.0)
         assert task.window_close - task.window_open == pytest.approx(width)
-        assert 3.0 <= width <= 8.0  # the sheet's 3-8 s window
+        assert 3.0 <= width <= 10.0
         assert f"{width:g} seconds" in task.gen_instruction()
 
 

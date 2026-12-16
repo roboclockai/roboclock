@@ -56,7 +56,7 @@ def test_physical_setup_constant_across_difficulties(task_id):
         np.testing.assert_array_equal(x.objects[name].position, y.objects[name].position)
     if task_id.startswith("C"):
         # Batch C tasks: one episode for every difficulty (roboclock.evaluation.throughput).
-        assert replace(easy.spec, difficulty="hard") == hard.spec
+        assert replace(easy.spec, difficulty="hard", max_time=hard.spec.max_time) == hard.spec
     else:
         assert easy.spec.max_latency > hard.spec.max_latency
 

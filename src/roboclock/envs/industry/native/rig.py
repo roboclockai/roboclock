@@ -24,15 +24,17 @@ from roboclock.envs import robodojo_rig as spec
 
 # DualARX's default mount orientation turns the arm's +X to world +Y.
 DEFAULT_YAW_DEG = 90.0
-_SETTINGS = dict(no_render=False, realtime=False)
+_SETTINGS = dict(no_render=False, realtime=False, preview_hulls=False)
 
 
-def configure(*, no_render=None, realtime=None):
-    """Process-wide camera switch, set by the environment before a scene is built."""
+def configure(*, no_render=None, realtime=None, preview_hulls=None):
+    """Camera and collision settings, set by the environment before a scene is built."""
     if no_render is not None:
         _SETTINGS["no_render"] = bool(no_render)
     if realtime is not None:
         _SETTINGS["realtime"] = bool(realtime)
+    if preview_hulls is not None:
+        _SETTINGS["preview_hulls"] = bool(preview_hulls)
     return dict(_SETTINGS)
 
 

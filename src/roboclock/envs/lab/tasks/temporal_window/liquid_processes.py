@@ -8,6 +8,7 @@ from dataclasses import replace
 
 import numpy as np
 
+from roboclock import practice
 from roboclock.envs.lab.mdp.events import SceneCommand
 from roboclock.envs.lab.station_frame import station_of
 from roboclock.envs.lab.tasks.base import WindowTask
@@ -29,11 +30,29 @@ class LiquidTask(WindowTask):
         self.process_failure = False
         self.final_dwell = 0.0
 
+    def gen_instruction(self):
+        text = super().gen_instruction()
+        if self.spec.difficulty == "easy" and self.task_id in ("A1", "A2", "A4"):
+            text += " If short, reopen and top up before the time limit."
+        return text
+
     def observe(self, state, dt):
         self.previous = state
+        was_open = self.opening > 0.04
         self.opening = float(np.clip(state.controls.get("opening", 1.0), 0, 1))
         self.contact_seen |= state.controls.get("robot_contact", False)
         if self.opening <= 0.04 and self.stopped_at is None:
+            # On Easy an underfilled, contact-driven stop is a pause. Never
+            # clear a failure or credit a passive closure. Volume, composition,
+            # overflow, final dwell and the episode clock keep their original rules.
+            if (
+                self.spec.difficulty == "easy" and self.contact_seen
+                and self.volume < self.minimum_volume - 1e-6
+                and not self.physical_failures and not self.process_failure
+            ):
+                if was_open:
+                    self.event_log.append({"time": self.time, "type": "underfill_pause"})
+                return
             self.stopped_at = self.time
             self.record_action()
             self.attempted.add("valve")
@@ -296,6 +315,11 @@ class Chromatography(LiquidTask):
             (12.0 + i * (9 + gap), 21.0 + i * (9 + gap)) for i in range(len(self.colors))
         ]
         self.collection = np.zeros((len(self.colors) + 1, len(self.colors)))
+        self.gap_limit = (
+            practice.FRACTION_GAP_S
+            if spec.difficulty == "easy" else 0.0
+        )
+        self.gap_seconds = [0.0] * len(self.colors)
         self.tube_volumes = np.zeros(len(self.colors) + 1)
         self.receiver = 0
         self.released = [False] * len(self.colors)
@@ -304,6 +328,17 @@ class Chromatography(LiquidTask):
         self.last_receiver = 0
         self.flow = 1.5
         self.nominal_flow = 1.5
+
+    def gen_instruction(self):
+        if not self.gap_limit:
+            return super().gen_instruction()
+        return (
+            "Use the black knob with the yellow collar as a grip to move the sliding collector. "
+            "Align F1, F2, F3 and F4 under the outlet for blue, green, orange and purple "
+            "respectively. Return the waste beaker after each band. Keep each tube aligned "
+            f"throughout its band. Easy allows {self.gap_limit:g} s total interruption per "
+            "band. Missing liquid still reduces the yield. Avoid mixing colors."
+        )
 
     def observe(self, state, dt):
         self.previous = state
@@ -340,7 +375,11 @@ class Chromatography(LiquidTask):
             if active is not None:
                 self.collection[self.receiver, active] += self.flow * dt
         if active is not None and self.receiver != active + 1:
-            self.violation(f"fraction_{active + 1}_collection_gap")
+            # Never credit missing liquid. The volume and contamination tests
+            # still use the measured collection even for a momentary gap.
+            self.gap_seconds[active] += dt
+            if self.gap_seconds[active] > self.gap_limit + 1e-9:
+                self.violation(f"fraction_{active + 1}_collection_gap")
         if self.time > self.intervals[-1][1] + self.spec.valid_start and not self.goal_achieved:
             self.fail("fraction_collection_timeout")
 
@@ -360,6 +399,8 @@ class Chromatography(LiquidTask):
 
     def metrics(self):
         result = super().metrics()
+        if self.gap_limit:
+            result.update(fraction_gap_limit_s=self.gap_limit, fraction_gaps_s=self.gap_seconds.copy())
         result.update(
             fraction_intervals=self.intervals,
             collection_ml=self.collection.tolist(),
