@@ -10,8 +10,8 @@ build/
 dist/
 .DS_Store
 
-# Local documentation and site builds
-/docs/
+# Local development notes and Skydive site drafts
+/docs/develop/
 
 # Run outputs
 results/

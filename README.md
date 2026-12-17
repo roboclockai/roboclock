@@ -4,7 +4,7 @@
 
 <h2 align="center">RoboClock: A Unified Benchmark for Time-Aware Robotic Intelligence</h2>
 
-<h3 align="center"><a href="https://roboclockai.github.io">Webpage</a> | <a href="https://arxiv.org/abs/2611.32233">Paper</a> | <a href="docs/usage.md">Document</a> | <a href="https://roboclockai.github.io/tasks.html">Tasks</a> | <a href="https://huggingface.co/datasets/Roboclockai/roboclock-assets">Assets</a> | <a href="https://roboclockai.github.io/#leaderboard">Leaderboard</a></h3>
+<h3 align="center"><a href="https://roboclockai.github.io">Webpage</a> | <a href="https://arxiv.org/abs/2611.32233">Paper</a> | <a href="docs/README.md">Documentation</a> | <a href="https://roboclockai.github.io/tasks.html">Tasks</a> | <a href="https://huggingface.co/datasets/Roboclockai/roboclock-assets">Assets</a> | <a href="https://roboclockai.github.io/#leaderboard">Leaderboard</a></h3>
 
 <p align="center">
   <img alt="Python 3.11 | 3.12" src="https://img.shields.io/badge/Python-3.11_|_3.12-475569?style=flat-square&logo=python&logoColor=white&labelColor=64748b" height="22"/>&nbsp;
@@ -36,6 +36,7 @@ benchmarks mostly score spatial correctness and task completion. **RoboClock mea
 
 ## News
 
+- **December 17, 2026** — All 60 tasks now support [browser controls and real-time rendering](docs/usage.md#launch-and-view-the-simulation). Skydive joined the game using the same cameras and controls as human players.
 - **December 2026** — Released our latest fine-tuned checkpoints: [π0.5](https://huggingface.co/Roboclockai/pi05-roboclock), [X-VLA](https://huggingface.co/Roboclockai/xvla-roboclock), [OpenWAM-α](https://huggingface.co/Roboclockai/openwam-roboclock), and [InternW0-Δ](https://huggingface.co/Roboclockai/internw0-delta-roboclock).
 - **November 2026** — Released the [RoboClock paper](https://arxiv.org/abs/2611.32233), the code, the [simulation assets](https://huggingface.co/datasets/Roboclockai/roboclock-assets), and one oracle demonstration for each of the 60 tasks.
 
@@ -182,6 +183,8 @@ The [usage guide](docs/usage.md) covers:
 | Section | Description |
 | :-- | :-- |
 | [Installation](docs/usage.md#installation) | Isaac Sim 5.1 (Python 3.11) or 6.0.1 (Python 3.12), standalone installs, graphics libraries. |
+| [Launch and view the simulation](docs/usage.md#launch-and-view-the-simulation) | Watch live camera views locally or over SSH, control the robot and [save a recording](docs/usage.md#automatic-browser-recording). |
+| [Real-time rendering](docs/usage.md#real-time-environment-for-model-policies) | Run a model with lightweight cameras and a target simulation speed of 1×. |
 | [Command line](docs/usage.md#command-line) | `roboclock tasks`, `plan`, `smoke`, `render`, `eval`, `summarize`. |
 | [Running policies and evaluation](docs/usage.md#running-policies-and-evaluation) | The policy interface, observations, and actions. |
 | [Time model](docs/usage.md#time-model) | How inference latency and the control delay are charged to the environment clock. |
@@ -199,7 +202,8 @@ src/roboclock/evaluation/  episode runner, time model, metrics, summaries
 src/roboclock/policies/    policy interface, VLM agents, teleoperation
 src/roboclock/cli.py       `roboclock` entry point (tasks, plan, eval, summarize, render, ...)
 scripts/                   demo collection, XPolicyLab policy servers and sweeps, fine-tuning inputs
-docs/                      usage guide, README images
+docs/                      user guide and project media
+docs/develop/              local development notes, audits and Skydive materials
 tests/                     unit and contract tests
 assets/                    scenes, models, and textures (downloaded from the roboclock-assets dataset)
 ```
