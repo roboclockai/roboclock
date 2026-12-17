@@ -50,6 +50,7 @@ HEADS = {  # head collider boxes (x0, x1, half width, thickness) in the utensil 
     'knife': [(.031, .152, .0075, .002)],
 }
 MID = {k: (HANDLE['x0']+v[-1][1])/2 for k, v in HEADS.items()}  # middle of the utensil along x
+MID_OFFSETS = np.array([MID[kind_of(n)] for n in NAMES])[:, None]
 OPEN = .036              # jaw gap while approaching / releasing (m)
 TCP_Z = .0035            # tool point above the counter when pinching a handle on the table (pad tips 1.9 mm up)
 GRIP_N = 8.              # per pad before lifting
@@ -127,20 +128,23 @@ class Oracle:
         for n in NAMES:
             p, yaw = self.poses[n]
             P.pose(stage.GetPrimAtPath(ROOT[n]), p, R.from_euler('z', yaw, degrees=True))
-        self.obj = {n: world.scene.add(RigidPrim(ROOT[n], name=n.lower(), reset_xform_properties=False, track_contact_forces=True,
-                                                 contact_filter_prim_paths_expr=[JAWS], max_contact_count=64)) for n in NAMES}
+        self.utensils = world.scene.add(RigidPrim(
+            [ROOT[n] for n in NAMES], name='utensils', reset_xform_properties=False, track_contact_forces=True,
+            contact_filter_prim_paths_expr=[JAWS]*len(NAMES), max_contact_count=64*len(NAMES)))
 
     def measure(self, t, dt):
         self.t = t
-        st = {}
-        for n in NAMES:
-            p, q = self.obj[n].get_world_poses()
-            p, q = np.asarray(p)[0].copy(), np.asarray(q)[0]
-            r = R.from_quat([q[1], q[2], q[3], q[0]])
-            f = np.linalg.norm(np.asarray(self.obj[n].get_contact_force_matrix(dt=dt))[0], axis=-1)
-            v = np.asarray(self.obj[n].get_linear_velocities())[0]
-            mid = p+r.apply([MID[kind_of(n)], 0., 0.])
-            st[n] = dict(p=p, r=r, f=f, v=v, mid=mid, yaw=float(np.degrees(np.arctan2(*r.apply([1., 0, 0])[1::-1]))))
+        p, q = self.utensils.get_world_poses()
+        p = np.asarray(p)
+        r = R.from_quat(np.asarray(q)[:, [1, 2, 3, 0]])
+        f = np.linalg.norm(np.asarray(self.utensils.get_contact_force_matrix(dt=dt)), axis=-1)
+        v = np.asarray(self.utensils.get_linear_velocities())
+        # The midpoint, yaw and grasp point all lie along the same local X axis.
+        axes = r.as_matrix()[:, :, 0]
+        mids = p+axes*MID_OFFSETS
+        yaw = np.degrees(np.arctan2(axes[:, 1], axes[:, 0]))
+        st = {n: dict(p=p[i], axis=axes[i], f=f[i], v=v[i], mid=mids[i], yaw=float(yaw[i]))
+              for i, n in enumerate(NAMES)}
         self.state = st
         # at rest: the middle moved < REST_M over the last REST_S (stacked thin bodies jitter at a few cm/s in
         # the solver while staying put, so an instantaneous speed threshold misjudges them)
@@ -157,9 +161,14 @@ class Oracle:
             where[n] = c
             if d['p'][2] < H-.03:
                 dropped += 1
-            moved = max(float(np.linalg.norm(m-d['mid'])) for _, m in self.hist[n])
-            resting = t-self.hist[n][0][0] >= REST_S-1e-6 and moved < REST_M
-            if c is None or d['mid'][2] > H+WALL_H-.005 or d['f'].max() > .2 or not resting:
+            # Keep every sample; only a released utensil in a compartment
+            # can score. Evaluate its entire rest window in one array operation.
+            if c is None or d['mid'][2] > H+WALL_H-.005 or d['f'].max() > .2:
+                continue
+            if t-hist[n][0][0] < REST_S-1e-6:
+                continue
+            offsets = np.asarray([mid for _, mid in hist[n]]) - d['mid']
+            if not np.all(np.linalg.norm(offsets, axis=1) < REST_M):
                 continue
             if c == self.comp[kind_of(n)]:
                 correct += 1
@@ -224,7 +233,7 @@ class Oracle:
         """Grasp pose (jaw across the handle at the centre of mass) and the turn that lays it along its compartment."""
         d = self.state[n]
         kind = kind_of(n)
-        grasp = d['p']+d['r'].apply([PIECES[kind]['com'], 0., 0.])
+        grasp = d['p']+d['axis']*PIECES[kind]['com']
         grasp[2] = H+TCP_Z+(d['p'][2]-H)
         best = None
         for a in (d['yaw']+90., d['yaw']-90.):

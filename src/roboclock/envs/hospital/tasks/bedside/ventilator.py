@@ -68,7 +68,13 @@ class VentilatorReconnect(HospitalTask):
         if self.event_time is None:
             return [SceneCommand("indicator", "indicator", BLUE)]
         deadline = self.event_time + self.spec.response_limit
-        if self.time > deadline + EPS and self.reconnect_time is None:
+        # On Easy the release is scored at the start of the verified dwell.
+        pending = (
+            self.spec.difficulty == "easy"
+            and self._retained_since is not None
+            and self._retained_since <= deadline + EPS
+        )
+        if self.time > deadline + EPS and self.reconnect_time is None and not pending:
             self.violation("late_response", self.time - deadline)
         done = self.reconnect_time is not None
         color = GREEN if done and not self.violations else RED

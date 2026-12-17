@@ -126,14 +126,14 @@ class HospitalTask:
         """Released, at rest and seated in the container for the placement dwell."""
         obj = state.objects[name]
         target = self.layout.targets[container]
-        inside = seated(self.layout.shapes[name], obj, target)
-        # Items stacked in a basket rest on one another, so floor contact is not required there.
-        inside = inside and (target.kind in ("basket", "bin") or container in obj.fixture_contacts)
+        # Only released, moved objects can accumulate dwell. Reject distant
+        # slots before rotating an envelope, but still clear the dwell below.
         ok = (
-            inside
+            name in self.moved
             and not obj.grasped
+            and (target.kind in ("basket", "bin") or container in obj.fixture_contacts)
             and np.linalg.norm(obj.velocity) < 0.08
-            and name in self.moved
+            and seated(self.layout.shapes[name], obj, target)
             and (not upright or self.tilt_ok(obj))
         )
         key = (name, container)
@@ -439,6 +439,7 @@ class WardThroughputTask(ThroughputTask):
             physical,
             self.oracle_time,
             self.spec.difficulty,
+            task=("hospital", self.task_id),
             misplaced=misplaced,
         )
 
@@ -470,7 +471,8 @@ class WardThroughputTask(ThroughputTask):
                 reason is None
                 and self.valid_since is None
                 and throughput.stalled(
-                    self.time, self.last_job_time, self.oracle_time, steps=self.jobs_required
+                    self.time, self.last_job_time, self.oracle_time, steps=self.jobs_required,
+                    difficulty=self.spec.difficulty, task=("hospital", self.task_id),
                 )
             ):
                 reason = "stall"

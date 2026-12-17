@@ -9,6 +9,17 @@ from roboclock.physics.contacts import GraspTracker
 class DuelBackend(RoomChessBackend):
     def customize_scene(self):
         super().customize_scene()
+
+        if self.config.get("difficulty") == "easy":
+            # Easy uses the lighter solver.
+            # Keep the decomposed chess meshes, 250 Hz and all contact checks.
+            from pxr import PhysxSchema
+
+            scene = self.world.get_physics_context().get_current_physics_scene_prim()
+            physics = PhysxSchema.PhysxSceneAPI.Apply(scene)
+            physics.CreateMaxPositionIterationCountAttr(12)
+            physics.CreateMaxVelocityIterationCountAttr(4)
+
         from isaacsim.core.prims import RigidPrim
         from pxr import Gf, UsdGeom
 
@@ -189,28 +200,38 @@ class DuelBackend(RoomChessBackend):
         rows = {p.rsplit("/", 1)[-1]: i for i, p in enumerate(self.black_contacts.prim_paths)}
         threshold = self.config["physics"]["contact_force"]
         objects = {}
+        aperture = self.opponent_rig.width(self.opponent_active_side)
+        magnitudes = np.linalg.norm(forces, axis=-1)
+        touching = (magnitudes[:, :3] > threshold).any(axis=1)
+        bilateral = (magnitudes[:, :2] > threshold).all(axis=1)
         for name, o in white["objects"].items():
-            f = forces[rows[name]]
-            grasped, _ = self.black_grasps.update(
-                name,
-                f[:2],
-                self.opponent_rig.width(self.opponent_active_side),
-                o["position"],
-                ee,
-                o["velocity"],
-                velocity,
-                self.config["scene"]["piece_radius"],
-                self.config["scene"]["piece_height"],
-                dt,
-            )
-            black_contact = bool(np.any(np.linalg.norm(f[:3], axis=-1) > threshold))
+            row = rows[name]
+            f = forces[row]
+            if self.batch_reads and not bilateral[row]:
+                # A missing finger contact breaks the continuous grasp interval.
+                self.black_grasps.durations[name] = 0.0
+                grasped = False
+            else:
+                grasped, _ = self.black_grasps.update(
+                    name,
+                    f[:2],
+                    aperture,
+                    o["position"],
+                    ee,
+                    o["velocity"],
+                    velocity,
+                    self.config["scene"]["piece_radius"],
+                    self.config["scene"]["piece_height"],
+                    dt,
+                )
+            black_contact = bool(touching[row])
             white["objects"][name]["robot_contact"] |= black_contact
             objects[name] = {**o, "grasped": grasped}
         pressed = {}
         for name in self.buttons:
             pressed[name] = bool(
                 white["button_travel"][name] >= self.config["physics"]["button_threshold"]
-                and np.any(np.linalg.norm(forces[rows[name], :3], axis=-1) > threshold)
+                and touching[rows[name]]
             )
         black = dict(
             objects=objects,
@@ -219,9 +240,7 @@ class DuelBackend(RoomChessBackend):
             robot_pressed=pressed["opponent"],
             opponent_pressed=white["robot_pressed"],
             button_travel=white["button_travel"],
-            opponent_robot_contact=bool(
-                np.any(np.linalg.norm(forces[rows["robot"], :3], axis=-1) > threshold)
-            ),
+            opponent_robot_contact=bool(touching[rows["robot"]]),
         )
         white["opponent_pressed"] = pressed["opponent"]
         return dict(white=white, black=black)

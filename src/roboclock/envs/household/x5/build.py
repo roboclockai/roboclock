@@ -19,7 +19,7 @@ from roboclock.envs.household.x5.scene_parts import rc
 T, K = L.TEXTURES, L.KITCHEN
 
 
-def build(task):
+def build(task, *, realtime=False):
     rig.use(task)  # this task's arm base layout (shared BASES)
     folder = L.OUTPUT/task
     folder.mkdir(parents=True, exist_ok=True)
@@ -31,7 +31,7 @@ def build(task):
     s.SetDefaultPrim(UsdGeom.Xform.Define(s, '/World').GetPrim())
     UsdGeom.SetStageMetersPerUnit(s, 1.)
     UsdGeom.SetStageUpAxis(s, 'Z')
-    background = L.kitchen(s)
+    background = L.preview_kitchen(s, folder, compact=task == "C2") if realtime else L.kitchen(s)
     island = L.put(s, 'Island', K/'Kitchen_InsularShelf/Kitchen_InsularShelf.usd', [.30, 0], 0.)
     lo, hi = L.bound(island)
     op = UsdGeom.Xformable(island).GetOrderedXformOps()[0]

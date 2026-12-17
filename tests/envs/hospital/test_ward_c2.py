@@ -80,10 +80,11 @@ def test_layout_two_arms_two_trays(task):
     assert all(task.layout.targets[s].position[1] > 0 for s in arms["1"]["slots"])
 
 
-def test_no_per_level_budget_or_rate():
+def test_easy_extends_horizon_without_changing_workload():
     config = load_config()
     specs = [make_task("C2", level, 0, config).spec for level in ("easy", "medium", "hard")]
-    assert len({(s.max_time, s.num_items, s.orientation_tolerance) for s in specs}) == 1
+    assert specs[0].max_time == 120 > specs[1].max_time == specs[2].max_time
+    assert len({(s.num_items, s.orientation_tolerance) for s in specs}) == 1
     assert all(s.cycle_time is None and s.required_rate_per_min is None for s in specs)
 
 

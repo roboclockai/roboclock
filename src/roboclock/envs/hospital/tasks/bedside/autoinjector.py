@@ -20,7 +20,8 @@ and the robot holding it, and the dose counts as delivered when the travel has t
 above HOLD_TRAVEL, on the pad, for HOLD seconds. The response limit runs from the alarm to the
 end of that hold.
 
-Scoring. Touching or moving the injector before the alarm is an early action (temporal). Physical
+Scoring. Before the alarm, Easy permits contact alone in the holder. Grasping, pressing
+or moving the trainer is early. Other profiles also penalize contact. Physical
 failures: the tip pushed in anywhere but on the pad (`wrong_site`: a real device fires once),
 the injector lifted before the hold is complete (`released_early`: part of the dose is lost),
 the barrel's blunt end pressed on the pad with the tip up (`wrong_end`), the injector dropped.
@@ -93,6 +94,7 @@ class AnaphylaxisAutoInjector(HospitalTask):
         super().__init__(spec)
         lo, hi = SYSTOLIC_RANGE
         self.baseline_systolic = lo + (hi - lo) * ((spec.seed * 7) % 5) / 4.0
+        self.allow_touch = spec.difficulty == "easy"
         self.systolic = self.baseline_systolic
         self.min_systolic = self.baseline_systolic
         self.grasp_time = None  # injector first held after the alarm
@@ -109,6 +111,14 @@ class AnaphylaxisAutoInjector(HospitalTask):
     # --- instruction -------------------------------------------------------------------------
 
     def gen_instruction(self):
+        if self.allow_touch:
+            return (
+                "Wait for the red LOW BP alarm. You may touch the trainer in its holder, "
+                "but do not grasp, move or press it before the alarm. Then take the trainer "
+                "and press its orange tip straight down on the blue thigh pad. "
+                f"Hold for {HOLD:g} s, finishing within {self.spec.response_limit:g} s of the alarm. "
+                "Do not press elsewhere or lift early."
+            )
         return (
             "The patient on an IV infusion may develop anaphylaxis: the monitor then alarms (red "
             "LOW BP) and hives appear on the arm. Then take the adrenaline auto-injector from its "
@@ -167,9 +177,11 @@ class AnaphylaxisAutoInjector(HospitalTask):
         travel = float(measured["travel"])
         held = bool(pen.grasped or pen.robot_contact or state.objects[TIP].robot_contact)
         if self.event_time is None:
-            # The robot starts at rest: any contact with or motion of the injector is early.
+            # Easy permits positioning the open jaws at the holder. A
+            # grasp, displacement or depressed tip still counts as acting early.
             start = self.layout.objects[PEN].position
-            if held or math.dist(pen.position, start) > EARLY_MOVE:
+            premature = (pen.grasped or travel >= HOLD_TRAVEL) if self.allow_touch else held
+            if premature or math.dist(pen.position, start) > EARLY_MOVE:
                 self.violation("early_action", max(0.0, self.spec.event_time - self.time))
                 self.attempted.add(PEN)
             return

@@ -191,14 +191,15 @@ class Oracle:
         self.t = t
         p, q = self.bowls.get_world_poses()
         self.bp = np.asarray(p)
-        self.br = [R.from_quat([qq[1], qq[2], qq[3], qq[0]]) for qq in np.asarray(q)]
+        self.br = R.from_quat(np.asarray(q)[:, [1, 2, 3, 0]])
+        tilts = np.degrees(np.arccos(np.clip(self.br.as_matrix()[:, 2, 2], -1, 1)))
         f = np.linalg.norm(np.asarray(self.bowls.get_contact_force_matrix(dt=dt)), axis=-1)  # (4 bowls, 4 jaws)
         self.bf = f
         bx, by = BOARD['center']
         loc, board = [], -1
         for i in range(4):
             c = self.bp[i]
-            tilt = np.degrees(np.arccos(np.clip(self.br[i].apply([0, 0, 1])[2], -1, 1)))
+            tilt = tilts[i]
             held = f[i, :2].min() > 1. or f[i, 2:].min() > 1.
             if self.taken[i]:
                 loc.append('taken')
@@ -215,7 +216,7 @@ class Oracle:
             else:
                 loc.append('counter')
         self.loc, self.board_bowl = loc, board
-        self.row = dict(bowl_positions=self.bp.tolist(), bowl_quat_xyzw=[r.as_quat().tolist() for r in self.br], bowl_jaw_forces_N=f.tolist(),
+        self.row = dict(bowl_positions=self.bp.tolist(), bowl_quat_xyzw=self.br.as_quat().tolist(), bowl_jaw_forces_N=f.tolist(),
                         bowl_location=list(loc), board_bowl=board, taken=list(self.taken), mat_user=self.mat_user, staged=self.staged)
         return dict(bowl_location=tuple(loc), board_bowl=board)
 

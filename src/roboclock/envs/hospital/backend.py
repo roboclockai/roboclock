@@ -20,6 +20,7 @@ from roboclock.envs.hospital.appearance import HospitalAppearance
 from roboclock.envs.hospital.clutter import sample_clutter
 from roboclock.envs.hospital.layout import FLOOR, WALL, make_layout
 from roboclock.envs.lab.backend import IsaacBackend
+from roboclock.simulators.isaac.preview import Preview
 from roboclock.envs.lab.rig_cameras import depth_image
 from roboclock.physics.contacts import GraspTracker
 from roboclock.resources import resolve_asset
@@ -86,10 +87,14 @@ class HospitalBackend(IsaacBackend):
             if spec.get("usd_path"):
                 raise ValueError(f"{name}: custom USD assets are not supported for hospital yet")
         super().__init__(runtime, config, path)
+        self.preview = Preview(config["sim"].get("teleop_realtime", False))
+        from roboclock.envs import robodojo_rig
+        self.wrist_model = robodojo_rig.wrist_model(self.preview.enabled)
         self.catalog = catalog
         self.indicators = {}
         self.zone_prims = {}
         self.timer_bars = {}
+        self._indicator_colors = {}
 
     # --- scene construction --------------------------------------------------------------
 
@@ -109,6 +114,7 @@ class HospitalBackend(IsaacBackend):
         self.objects, self.target_parts, self.supports = {}, {}, {}
         self.indicators, self.zone_prims, self.kinematic_targets = {}, {}, {}
         self.timer_bars = {}
+        self._indicator_colors = {}
         self.layout = make_layout(task, self.config, self.catalog)
         task.bind(self.layout, self.config["sim"]["placement_dwell"])
         self.task = task
@@ -318,7 +324,7 @@ class HospitalBackend(IsaacBackend):
                     prim_path=f"{root}/{spec.WRIST_PARENT_LINK}/RigWristCamera",
                     translation=wrist_pose[:3, 3].copy(),
                     orientation=spec.quat_wxyz(wrist_pose[:3, :3]),
-                    resolution=tuple(spec.WRIST_CAMERA["resolution"]),
+                    resolution=tuple(self.wrist_model["resolution"]),
                 )
         self.task_camera = None
         if self.config["sim"].get("task_camera") and not self.no_render:
@@ -363,7 +369,7 @@ class HospitalBackend(IsaacBackend):
                 camera.set_local_pose(
                     wrist_pose[:3, 3].copy(), spec.quat_wxyz(wrist_pose[:3, :3]), camera_axes="usd"
                 )
-                _apply_intrinsics(camera, spec.WRIST_CAMERA)
+                _apply_intrinsics(camera, self.wrist_model)
                 if depth:
                     camera.add_distance_to_image_plane_to_frame()
         if self.task_camera is not None:
@@ -383,8 +389,8 @@ class HospitalBackend(IsaacBackend):
         self.render_state = apply_render_spec(read_only=True)
         views = (
             ("rgb", self.camera, spec.HEAD_CAMERA),
-            ("right_wrist_rgb", self.wrist_cameras[0], spec.WRIST_CAMERA),
-            ("left_wrist_rgb", self.wrist_cameras[1], spec.WRIST_CAMERA),
+            ("right_wrist_rgb", self.wrist_cameras[0], self.wrist_model),
+            ("left_wrist_rgb", self.wrist_cameras[1], self.wrist_model),
         )
         # Reported: what get_intrinsics_matrix() returns (fy from the vertical aperture).
         self.camera_intrinsics = {
@@ -404,6 +410,8 @@ class HospitalBackend(IsaacBackend):
         task.previous = self.state()
         self.home_orientation = euler_angles_to_quat(np.array([0.0, np.pi, 0.0]))
         self.frame_time = None
+        if self.preview.enabled and not self.no_render:
+            self.preview.start(self.world)
         self.render_frame()
         return self.observation()
 
@@ -420,8 +428,8 @@ class HospitalBackend(IsaacBackend):
         depth = bool(getattr(self, "want_depth", False))
         cameras = {
             "rgb": (self.camera, spec.HEAD_CAMERA, "depth"),
-            "right_wrist_rgb": (self.wrist_cameras[0], spec.WRIST_CAMERA, "right_wrist_depth"),
-            "left_wrist_rgb": (self.wrist_cameras[1], spec.WRIST_CAMERA, "left_wrist_depth"),
+            "right_wrist_rgb": (self.wrist_cameras[0], self.wrist_model, "right_wrist_depth"),
+            "left_wrist_rgb": (self.wrist_cameras[1], self.wrist_model, "left_wrist_depth"),
         }
         frames = {}
         if self.no_render:
@@ -431,7 +439,14 @@ class HospitalBackend(IsaacBackend):
                 if depth:
                     frames[depth_key] = np.zeros((height, width), dtype=np.float32)
         else:
-            self.capture_camera(subframes)
+            if self.preview.enabled:
+                if self.task.task_id == "A2":
+                    from roboclock.envs.hospital.bedside.window_bags import apply_visuals
+
+                    apply_visuals(self, self.task)
+                self.preview.render()
+            else:
+                self.capture_camera(subframes)
             for key, (camera, _, depth_key) in cameras.items():
                 rgba = camera.get_rgba()
                 if rgba is None or rgba.size == 0:
@@ -543,6 +558,7 @@ class HospitalBackend(IsaacBackend):
                 xform.SetXformOpOrder([pivot, turn, back, *order])
 
     def close(self):
+        self.preview.close()
         for camera in [*getattr(self, "wrist_cameras", []), getattr(self, "task_camera", None)]:
             if camera is not None:
                 camera.destroy()
@@ -936,14 +952,18 @@ class HospitalBackend(IsaacBackend):
             if entry is not None:
                 from pxr import Gf
 
-                color = Gf.Vec3f(*[float(v) for v in command.value])
+                rgb = tuple(float(v) for v in command.value)
+                if self._indicator_colors.get(command.name) == rgb:
+                    return
+                self._indicator_colors[command.name] = rgb
+                color = Gf.Vec3f(*rgb)
                 shader = entry[1]
                 shader.GetInput("diffuse_color_constant").Set(color)
                 shader.GetInput("emissive_color").Set(color)
                 entry[2].GetColorAttr().Set(color)
                 dial = self.timer_bars.get(command.name)
                 if dial is not None:
-                    dial.state(tuple(float(v) for v in command.value))
+                    dial.state(rgb)
         elif command.kind == "timer":
             bar = self.timer_bars.get(command.name)
             if bar is not None:

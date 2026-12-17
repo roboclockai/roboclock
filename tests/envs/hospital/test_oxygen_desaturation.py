@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from roboclock import practice
 from roboclock.envs.hospital.bedside import oxygen_flow as o2
 from roboclock.envs.hospital.config import load_config
 from roboclock.envs.hospital.layout import make_layout
@@ -164,6 +165,43 @@ def test_turning_before_the_alarm_is_an_early_action(config):
     assert "early_action" in task.violations and task.event_time is None
     run(task, task.spec.event_time + 4.0, lambda t: task_module.angle_for_flow(task.ordered_flow))
     assert task.physical_success and not task.temporal_success and not task.joint_success
+
+
+@pytest.mark.parametrize("profile,level,degrees,early", [
+    (False, "easy", 3.3, False),
+    (False, "easy", 4.51, True),
+    (False, "hard", 3.3, True),
+    (True, "medium", 3.3, True),
+    (True, "easy", 3.3, False),
+    (True, "easy", -4.5, False),
+    (True, "easy", 4.51, True),
+    (True, "easy", -4.51, True),
+])
+def test_pre_alarm_bump_and_real_response(config, profile, level, degrees, early):
+    with practice.session("hospital", "B1", enabled=profile):
+        task = bound(config, level)
+    run(task, task.spec.event_time + 1, lambda t: math.radians(degrees))
+    assert ("early_action" in task.violations) is early
+    if level == "easy":
+        assert task.knob_moved_time is None
+        assert not task.goal_achieved
+        assert len(task.gen_instruction()) <= 512
+    run(task, task.spec.event_time + 3, lambda t: task_module.angle_for_flow(task.ordered_flow))
+    assert task.physical_success and task.joint_success is (not early)
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_repeated_adjustments_reset_the_dwell_without_ending_the_attempt(config, seed):
+    with practice.session("hospital", "B1"):
+        task = bound(config, "easy", seed)
+    run(task, task.spec.event_time + 0.1)
+    for flow in [task.ordered_flow, task.band[1] + 1, task.ordered_flow, task.band[0] - 1]:
+        duration = 0.35 if flow == task.ordered_flow else 1.0
+        run(task, task.time + duration, lambda t: task_module.angle_for_flow(flow))
+        assert not task.terminated and not task.goal_achieved
+    assert task.band_entry_time and task.in_band_for == 0
+    run(task, task.time + 1, lambda t: task_module.angle_for_flow(task.ordered_flow))
+    assert task.joint_success
 
 
 def test_a_late_settle_is_physical_success_but_misses_the_deadline(config):

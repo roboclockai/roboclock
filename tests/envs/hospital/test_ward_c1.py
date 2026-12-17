@@ -72,7 +72,7 @@ def test_seed_keeps_geometry_across_levels_and_differs_across_seeds():
     assert easy.layout.orders == hard.layout.orders
     for name, obj in easy.layout.objects.items():
         np.testing.assert_allclose(obj.position, hard.layout.objects[name].position)
-    assert easy.spec.max_time == hard.spec.max_time
+    assert easy.spec.max_time == 150 > hard.spec.max_time
     assert any(c1(s).layout.orders != easy.layout.orders for s in range(4))
 
 

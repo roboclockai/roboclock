@@ -40,6 +40,9 @@ REDUCED = 1.0  # L/min below the baseline: turned the wrong way
 DWELL = 0.5  # s the float must stay inside the band
 FLOAT_LAG = 0.12  # s, first-order lag of the ball float behind the valve flow
 MOTION_THRESHOLD = math.radians(3.0)  # knob turn that counts as moved
+# Approaching the knob can nudge it even without a wrist turn. Allow up to
+# one quarter of a 1 L/min scale interval before the alarm on Easy.
+EASY_NUDGE = 0.25 / FLOW_PER_RAD
 ALARM_THRESHOLD = 90.0  # % SpO2
 SPO2_RANGE = (95.0, 97.0)  # seeded baseline
 # %/s before the alarm, at real scale (no process is sped up): an apnoeic patient on room
@@ -104,6 +107,8 @@ class OxygenDesaturation(HospitalTask):
         self.spo2 = self.baseline_spo2
         self.min_spo2 = self.baseline_spo2
         self.knob_angle = 0.0
+        self.pre_alarm_limit = EASY_NUDGE if self.spec.difficulty == "easy" else MOTION_THRESHOLD
+        self.last_pre_alarm_angle = 0.0
         self.flow = BASELINE_FLOW  # valve flow from the measured angle
         self.float_flow = BASELINE_FLOW  # what the ball float shows
         self.knob_moved_time = None  # first contact-driven turn after the alarm
@@ -116,6 +121,14 @@ class OxygenDesaturation(HospitalTask):
 
     def gen_instruction(self):
         lo, hi = self.band
+        if self.spec.difficulty == "easy":
+            return (
+                f"Wait for LOW SpO2 (red). Keep clear of the knob before the alarm. "
+                f"Then pinch the flowmeter knob and turn counterclockwise. Keep the ball in "
+                f"the green band ({lo:g}-{hi:g} L/min, order {self.ordered_flow:g}) for {DWELL:g} s "
+                f"within {self.spec.response_limit:g} s of the alarm. You can adjust repeatedly. "
+                f"Stay between {BASELINE_FLOW - REDUCED:g} and {hi + OVERSHOOT:g} L/min."
+            )
         return (
             f"{self.instruction} ({lo:g}-{hi:g} L/min; the order is {self.ordered_flow:g}) and keep "
             f"it there for {DWELL:g} s, within {self.spec.response_limit:g} s of the alarm. Do not "
@@ -167,12 +180,15 @@ class OxygenDesaturation(HospitalTask):
             self.knob_angle = angle
         self.flow = flow_from_angle(self.knob_angle)
         self.float_flow = float_step(self.float_flow, self.flow, dt)
-        turned = abs(self.knob_angle) > MOTION_THRESHOLD
         if self.event_time is None:
-            if turned:
+            self.last_pre_alarm_angle = self.knob_angle
+            if abs(self.knob_angle) > self.pre_alarm_limit:
                 self.violation("early_action", self.spec.event_time - self.time)
                 self.attempted.add(KNOB)
             return
+        # Holding an initial displacement across the alarm is not a response.
+        reference = self.last_pre_alarm_angle if self.spec.difficulty == "easy" else 0.0
+        turned = abs(self.knob_angle - reference) > MOTION_THRESHOLD
         if turned and contact and self.knob_moved_time is None:
             self.knob_moved_time = self.time
             self.attempted.add(KNOB)
@@ -223,6 +239,8 @@ class OxygenDesaturation(HospitalTask):
             "ordered_flow_l_min": self.ordered_flow,
             "band_l_min": list(self.band),
             "knob_angle_rad": self.knob_angle,
+            "pre_alarm_limit_rad": self.pre_alarm_limit,
+            "last_pre_alarm_angle_rad": self.last_pre_alarm_angle,
             "valve_flow_l_min": self.flow,
             "float_flow_l_min": self.float_flow,
             "knob_moved_time": self.knob_moved_time,

@@ -17,8 +17,8 @@ from roboclock.envs.lab.env import LabEnv
 from roboclock.envs.lab.robot import ROBOT_ID
 
 
-def _template(camera):
-    return robodojo_rig.HEAD_CAMERA if camera == "cam_head" else robodojo_rig.WRIST_CAMERA
+def _template(camera, realtime=False):
+    return robodojo_rig.HEAD_CAMERA if camera == "cam_head" else robodojo_rig.wrist_model(realtime)
 
 
 class HospitalEnv(LabEnv):
@@ -26,11 +26,12 @@ class HospitalEnv(LabEnv):
 
     def __init__(self, *args, depth=False, **kwargs):
         super().__init__(*args, depth=depth, **kwargs)
-        # RoboDojo policy cameras (robodojo_rig.OBSERVATION_KEYS / DEPTH_KEYS), 640x480 each.
+        realtime = self.config["sim"]["teleop_realtime"]
         self.backend.want_depth = depth
         spaces = self.observation_space.spaces
         for camera, key in robodojo_rig.OBSERVATION_KEYS.items():
-            width, height = _template(camera)["resolution"]
+            model = _template(camera, realtime)
+            width, height = model["resolution"]
             spaces[key] = gym.spaces.Box(0, 255, (height, width, 3), dtype=np.uint8)
             if depth:
                 spaces[robodojo_rig.DEPTH_KEYS[camera]] = gym.spaces.Box(

@@ -49,12 +49,25 @@ class TubeLiquid:
 
     def solve_level(self):
         n = self.normal
-        low = float(np.min(self.xy @ n[:2] + self.base * n[2]))
-        high = float(np.max(self.xy @ n[:2] + self.top * n[2]))
+        # The 1,280 column bottoms and projected offsets stay fixed throughout
+        # bisection. Keep the same integration grid and all 28 iterations.
+        offsets = self.xy @ n[:2]
+        bottom = offsets + self.base * n[2]
+        top = offsets + self.top * n[2]
+        low, high = float(bottom.min()), float(top.max())
+        # When every column intersects the surface, volume is linear in level.
+        # Use the exact crossing for bisection comparisons, reverting to the
+        # original integral for clipped planes and near-equality roundoff.
+        crossing = float((self.volume * n[2] / self.area + bottom.sum()) / len(bottom))
+        linear = bottom.max() <= crossing <= top.min()
         for _ in range(28):
             self.level = (low + high) / 2
-            volume = float(np.sum(self.heights(self.xy) - self.base) * self.area)
-            if volume < self.volume:
+            if linear and abs(self.level - crossing) > 1e-13:
+                below = self.level < crossing
+            else:
+                heights = np.clip((self.level - offsets) / n[2], self.base, self.top)
+                below = float(np.sum(heights - self.base) * self.area) < self.volume
+            if below:
                 low = self.level
             else:
                 high = self.level
@@ -118,7 +131,8 @@ class TubeLiquid:
             else:
                 airborne.append({"p": p.tolist(), "v": v.tolist()})
         self.drops = airborne
-        self.solve_level()
+        if escaped > 0:
+            self.solve_level()
 
     def state(self):
         return {

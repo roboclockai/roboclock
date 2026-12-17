@@ -14,9 +14,10 @@ import subprocess
 import sys
 
 M = sys.argv[1]
-root = sys.argv[2] if len(sys.argv) > 2 else os.environ.get("SWEEP_ROOT", os.path.expandvars("$WORK_DIR/robodojo_sweep"))
-W = f"{root}/{M.replace('/', '_')}"  # an API model id: nv/gcp/google/... -> nv_gcp_google_...
 repo = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
+work = os.environ.get("WORK_DIR") or os.path.join(repo, "results")
+root = sys.argv[2] if len(sys.argv) > 2 else os.environ.get("SWEEP_ROOT") or f"{work}/robodojo_sweep"
+W = f"{root}/{M.replace('/', '_')}"  # an API model id: nv/gcp/google/... -> nv_gcp_google_...
 done = {}
 if os.path.exists(f"{W}/done.txt"):
     for line in open(f"{W}/done.txt"):

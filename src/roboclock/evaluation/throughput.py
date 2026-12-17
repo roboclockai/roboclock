@@ -1,27 +1,11 @@
 """C-class (throughput) jobs, time budgets and judging, score_version 2.
 
-This module states the rule and holds its constants and arithmetic, so that the five domains
-judge their C tasks the same way:
-
-- A C task is Q jobs. Each done job has a completion time; t_Q is the time of the Q-th.
-- physical: all Q jobs done correctly by the end of the episode, still valid at the end, no
-  physical failure, final misplacements within the accuracy allowance. The domain decides
-  this (it owns the scene); time plays no part.
-- temporal, per tier: batch tasks need t_Q <= T_tier = MULTIPLIER[tier] * t_o; stream tasks
-  need every job by its own deadline. No physical terms.
-- joint = physical and temporal.
-- t_o is the slowest t_Q of the scripted reference oracle over seeds 0-9, frozen in ORACLE_TIMES
-  with its source. It is a reference level, not an optimal time: hard (1.25 t_o) leaves it 20 %
-  headroom, easy is 4 t_o and medium their geometric mean (sqrt(5) t_o).
-- Every episode runs to H = HORIZON_FACTOR * T_easy, unless all Q jobs are done and settled,
-  or the stall stop fires (from T_medium on, no progress for ``stall_window``).
-
-Batch tasks run once per seed and are scored at all three tiers from t_Q (``*_by_tier`` row
-fields); the requested difficulty only picks which tier fills ``temporal_success`` and
-``joint_success``. Stream tasks keep one run per difficulty because their schedule changes:
-their deadlines at a tier are the tier's factor x the task's frozen reference schedule (household C1:
-``c1_x5/task.py`` HARD_PICKUPS_S; sports C3: ``ball_service/config.py`` HARD_PREPARATION and
-HARD_INTERVAL), judged per job by ``judge_stream``.
+Batch tasks record the time of the Q-th completed job and judge it against
+each tier's budget. A valid final scene is also required for joint success.
+Medium and Hard retain the original oracle-based limits. Easy runs apply
+task-specific budget floors and defer stall detection until the Easy budget.
+The horizon is 1.25 times the run's Easy budget. Stream tasks instead judge
+each job against its scheduled deadline.
 """
 
 from __future__ import annotations
@@ -103,14 +87,36 @@ def oracle_time(environment: str, task_id: str, q: int | None = None) -> float:
     return entry.seconds
 
 
-def budgets(t_o: float) -> dict[str, float]:
-    """T per tier for an oracle time t_o."""
-    return {tier: round(MULTIPLIER[tier] * t_o, 6) for tier in TIERS}
+# Changes apply to the Easy column only. Keep the measured reference time intact.
+BATCH_SECONDS = {
+    "lab": {"C2": 18, "C3": 20},  # seconds per sample
+    "hospital": {"C1": 120, "C2": 96, "C3": 192, "C4": 192},
+    "household": {"C2": 210},
+}
 
 
-def horizon(t_o: float) -> float:
+def _batch_budget(domain, task, reference, default):
+    target = BATCH_SECONDS.get(domain, {}).get(task)
+    if target is None:
+        return default
+    entry = ORACLE_TIMES[domain, task]
+    count = round(reference / entry.seconds) if entry.per_item else 1
+    if abs(reference - count * entry.seconds) > 1e-6:
+        return default
+    return max(default, float(count * target))
+
+
+def budgets(t_o: float, *, easy_task=None) -> dict[str, float]:
+    """Tier budgets. Pass (domain, task_id) for an Easy run with a task-specific limit."""
+    limits = {tier: round(MULTIPLIER[tier] * t_o, 6) for tier in TIERS}
+    if easy_task is not None:
+        limits["easy"] = _batch_budget(*easy_task, t_o, limits["easy"])
+    return limits
+
+
+def horizon(t_o: float, *, easy_task=None) -> float:
     """Episode horizon H = HORIZON_FACTOR * T_easy."""
-    return round(HORIZON_FACTOR * MULTIPLIER["easy"] * t_o, 6)
+    return round(HORIZON_FACTOR * budgets(t_o, easy_task=easy_task)["easy"], 6)
 
 
 def stall_window(t_o: float, steps: int | None = None) -> float:
@@ -132,15 +138,20 @@ def stalled(
     t_o: float,
     start: float = 0.0,
     steps: int | None = None,
+    *,
+    difficulty=None,
+    task=None,
 ) -> bool:
     """True when the stall stop should end the episode at time `now`.
 
     `start` is when the clock for the budget starts (a preparation phase, if any). The stop is
-    armed from start + T_medium and fires after ``stall_window(t_o, steps)`` without progress.
+    armed at the Easy budget on Easy and at T_medium otherwise. It fires after ``stall_window(t_o, steps)`` without progress.
     `last_job_time` is the latest progress: a done job, or a credited sub-step where a job is
     made of several (an industry kit's components); `steps` counts those progress steps in
     the whole task (Q, or the number of sub-steps).
     """
+    if difficulty == "easy" and now - start < budgets(t_o, easy_task=task)["easy"]:
+        return False
     elapsed = now - start
     if elapsed < MULTIPLIER[STALL_FROM] * t_o:
         return False
@@ -167,6 +178,7 @@ def judge(
     start: float = 0.0,
     t_q=_FROM_JOBS,
     misplaced: int | None = None,
+    task=None,
 ) -> dict:
     """Row fields of a batch C task.
 
@@ -181,7 +193,8 @@ def judge(
     job_times = [None if t is None else float(t) for t in job_times]
     if t_q is _FROM_JOBS:
         t_q = q_th_time(job_times, q)
-    limits = budgets(t_o)
+    easy_task = task if difficulty == "easy" else None
+    limits = budgets(t_o, easy_task=easy_task)
     temporal = {
         tier: t_q is not None and t_q - start <= limits[tier] + TIME_TOLERANCE_S for tier in TIERS
     }
@@ -197,7 +210,7 @@ def judge(
         "oracle_time_s": t_o,
         "time_origin_s": start,
         "budget_s_by_tier": limits,
-        "horizon_s": start + horizon(t_o),
+        "horizon_s": start + horizon(t_o, easy_task=easy_task),
         "temporal_success_by_tier": temporal,
         "joint_success_by_tier": joint,
         "task_success": physical,

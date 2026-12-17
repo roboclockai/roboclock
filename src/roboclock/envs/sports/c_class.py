@@ -45,9 +45,9 @@ def arm_collision(state) -> bool:
 PROGRESS_STEPS = {"C1": 15, "C2": 2}
 
 
-def stalled(task_id, now, last_job_time, start=0.0):
+def stalled(task_id, now, last_job_time, start=0.0, *, difficulty=None):
     return throughput.stalled(
-        now, last_job_time, oracle_time(task_id), start, steps=PROGRESS_STEPS[task_id]
+        now, last_job_time, oracle_time(task_id), start, steps=PROGRESS_STEPS[task_id], difficulty=difficulty
     )
 
 

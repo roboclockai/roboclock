@@ -84,7 +84,7 @@ def test_disconnection_time_is_seeded_and_the_same_at_every_level():
 def test_limits_shrink_with_difficulty_and_never_fall_below_one_second():
     limits = [make_task("B4", level, 0).spec.response_limit for level in ("easy", "medium", "hard")]
     assert limits[0] > limits[1] > limits[2] >= 1.0
-    assert limits[1] == pytest.approx(np.sqrt(limits[0] * limits[2]), abs=0.01)
+    assert limits[1] == pytest.approx(8.87)
 
 
 def test_instruction_names_the_limit_and_fits_the_prompt_budget(task):
@@ -305,3 +305,26 @@ def test_author_adds_the_socket_walls_to_the_elbow_body(task):
     ]
     assert len(walls) == 4
     del pxr
+
+
+@pytest.mark.parametrize("delta,expected", [(-0.1, True), (0.0, True), (DT, False)])
+def test_easy_times_the_first_retained_instant(delta, expected):
+    t = make_task("B4", "easy", 0)
+    t.bind(make_layout(t, load_config()))
+    disconnect(t)
+    t.time = t.event_time + t.spec.response_limit + delta - 0.6 - DT
+    reseat(t)
+    assert t.reconnect_time - t.event_time - t.spec.response_limit == pytest.approx(delta)
+    assert t.physical_success and t.joint_success is expected
+
+
+def test_easy_retention_interrupted_after_deadline():
+    t = make_task("B4", "easy", 0)
+    t.bind(make_layout(t, load_config()))
+    disconnect(t)
+    t.time = t.event_time + t.spec.response_limit - 0.7 - DT
+    reseat(t, hold=0.14)
+    step(t, elbow(t, robot_contact=True), 0.04)
+    step(t, elbow(t), 0.3)
+    assert t.physical_success and not t.joint_success
+    assert "late_response" in t.violations

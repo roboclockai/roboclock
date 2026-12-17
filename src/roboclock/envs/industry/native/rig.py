@@ -24,13 +24,17 @@ from roboclock.envs import robodojo_rig as spec
 
 # DualARX's default mount orientation turns the arm's +X to world +Y.
 DEFAULT_YAW_DEG = 90.0
-_SETTINGS = dict(no_render=False)
+_SETTINGS = dict(no_render=False, realtime=False, preview_hulls=False)
 
 
-def configure(*, no_render=None):
-    """Process-wide camera switch, set by the environment before a scene is built."""
+def configure(*, no_render=None, realtime=None, preview_hulls=None):
+    """Camera and collision settings, set by the environment before a scene is built."""
     if no_render is not None:
         _SETTINGS["no_render"] = bool(no_render)
+    if realtime is not None:
+        _SETTINGS["realtime"] = bool(realtime)
+    if preview_hulls is not None:
+        _SETTINGS["preview_hulls"] = bool(preview_hulls)
     return dict(_SETTINGS)
 
 
@@ -138,7 +142,7 @@ def attach_cameras(scene, rig_mounts, *, yaw_deg=DEFAULT_YAW_DEG):
         link6 = scene.dual.manifest["relative_body_paths"][spec.WRIST_PARENT_LINK]
         for side in ("left", "right"):
             path = f"/World/ARX/{side}/{link6}/RigWristCamera"
-            camera = scene.world.scene.add(Camera(path, name=f"rig_{side}_wrist", resolution=tuple(spec.WRIST_CAMERA["resolution"])))
+            camera = scene.world.scene.add(Camera(path, name=f"rig_{side}_wrist", resolution=tuple(spec.wrist_model(_SETTINGS["realtime"])["resolution"])))
             _set_pose(camera.prim, spec.wrist_camera_in_link6())
             camera.initialize()
             apply_intrinsics(camera, spec.WRIST_CAMERA)
@@ -225,18 +229,18 @@ def describe(scene):
         data["intrinsics_reported"] = {
             key: np.asarray(camera.get_intrinsics_matrix()).round(4).tolist() for key, camera in policy_cameras(scene)
         }
-        data["intrinsics_rendered"] = rendered_intrinsics()
+        data["intrinsics_rendered"] = rendered_intrinsics(_SETTINGS["realtime"])
     return data
 
 
-def rendered_intrinsics():
+def rendered_intrinsics(realtime=False):
     """The spec's intrinsics of the rendered images (``robodojo_rig.intrinsics()``, square
     pixels). ``intrinsics_reported`` keeps what ``get_intrinsics_matrix()`` returns; for the
     head camera its fy (336.46) comes from the vertical aperture and does not match the image."""
     return {
         key: spec.intrinsics(template).round(4).tolist()
-        for key, template in (("rgb", spec.HEAD_CAMERA), ("left_wrist_rgb", spec.WRIST_CAMERA),
-                              ("right_wrist_rgb", spec.WRIST_CAMERA))
+        for key, template in (("rgb", spec.HEAD_CAMERA), ("left_wrist_rgb", spec.wrist_model(realtime)),
+                              ("right_wrist_rgb", spec.wrist_model(realtime)))
     }
 
 

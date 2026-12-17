@@ -59,11 +59,14 @@ class Backend(RigView):
             "hands": {},
             "joints": self.robot.get_joint_positions().copy(),
         }
+        magnitudes = np.linalg.norm(force, axis=-1)
+        support = [(j, path.rsplit("/", 1)[-1]) for j, path in enumerate(self.filter_paths)
+                   if j >= len(self.fingers)]
         for name in [*self.objects, *self.pads]:
             row = self.contact_rows[name]
             p, q = positions[row], orientations[row]
             v, w = velocities[row, :3], velocities[row, 3:]
-            f = np.linalg.norm(force[row], axis=-1)
+            f = magnitudes[row]
             out["objects"][name] = dict(
                 position=p.copy(),
                 orientation=q.copy(),
@@ -74,12 +77,9 @@ class Backend(RigView):
                 if self.kind != "B2"
                 else 0.0,
             )
-            if True:
-                out["objects"][name]["support_contacts"] = {
-                    path.rsplit("/", 1)[-1]: float(max(0.0, force[row, j, 2]))
-                    for j, path in enumerate(self.filter_paths)
-                    if j >= len(self.fingers)
-                }
+            out["objects"][name]["support_contacts"] = {
+                label: float(max(0.0, force[row, j, 2])) for j, label in support
+            }
         arm_force = self.arm_contacts.get_contact_force_matrix(dt=self.config["sim"]["physics_dt"])
         out["arm_contact_peak"] = float(np.max(np.linalg.norm(arm_force, axis=-1)))
         for side in ["main"] if self.single_arm else ["left", "right"]:
@@ -89,15 +89,20 @@ class Backend(RigView):
             normal, points, _, _, counts, starts = self.contacts.get_contact_force_data(
                 dt=self.config["sim"]["physics_dt"]
             )
+            glove_poses = {}
             for name in self.pads:
                 row = self.contact_rows[name]
                 valid = []
                 for j, side in enumerate(["left", "right"]):
-                    p, q = self.tool_links[side].get_world_pose()
                     first, count = int(starts[row, j]), int(counts[row, j])
-                    local = (np.asarray(points[first : first + count]) - p) @ Rotation.from_quat(
-                        np.roll(q, -1)
-                    ).as_matrix()
+                    if count == 0:
+                        valid.append(0.0)
+                        continue
+                    if side not in glove_poses:
+                        p, q = self.tool_links[side].get_world_pose()
+                        glove_poses[side] = (p, Rotation.from_quat(np.roll(q, -1)).as_matrix())
+                    p, rotation = glove_poses[side]
+                    local = (np.asarray(points[first : first + count]) - p) @ rotation
                     from roboclock.simulators.isaac.embodiments.tools import glove_contact_mask
 
                     inside = glove_contact_mask(local, getattr(self, "glove_rotation", None))
@@ -105,11 +110,8 @@ class Backend(RigView):
                         float(np.sum(np.abs(normal[first : first + count].reshape(-1)[inside])))
                     )
                 out["objects"][name]["glove_forces"] = valid
-        numeric = [out["joints"], force, out["arm_contact_peak"]]
-        for body in out["objects"].values():
-            numeric.extend(
-                body[k] for k in ("position", "orientation", "velocity", "angular_velocity")
-            )
+        # The tensor view covers the same bodies as the object dictionary.
+        numeric = [out["joints"], force, out["arm_contact_peak"], positions, orientations, velocities]
         if not all(np.isfinite(value).all() for value in numeric):
             raise FloatingPointError("Non-finite PhysX state: invalid simulation episode")
         return out

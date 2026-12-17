@@ -3,64 +3,443 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>RoboClock Teleop</title>
+<title>RoboClock teleop</title>
 <style>
   :root { --bg:#111; --panel:#1c1c1c; --fg:#ddd; --dim:#888; --accent:#4ea1ff; --warn:#ffb340; --ok:#5fd16b; }
-  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 system-ui, sans-serif; }
-  main { display:grid; grid-template-columns: minmax(0,3fr) minmax(220px,1fr); gap:12px; padding:12px; }
-  .cams { display:grid; grid-template-columns: 1fr 1fr; gap:8px; }
-  .cam { background:#000; position:relative; border-radius:4px; overflow:hidden; }
-  .cam.head { grid-column: 1 / span 2; }
-  .cam img { width:100%; display:block; image-rendering:auto; }
-  .cam span { position:absolute; left:6px; top:4px; font-size:12px; color:#fff; text-shadow:0 0 3px #000; }
-  aside { background:var(--panel); border-radius:4px; padding:12px; }
-  h1 { font-size:16px; margin:0 0 8px; }
-  .state { font-size:20px; font-weight:600; margin:6px 0; }
-  .state.running { color:var(--ok); } .state.frozen, .state.waiting { color:var(--warn); }
-  .instr { background:#000; padding:8px; border-radius:4px; margin:8px 0; white-space:pre-wrap; }
-  table { border-collapse:collapse; width:100%; }
-  td { padding:2px 4px; vertical-align:top; } td:first-child { color:var(--dim); white-space:nowrap; }
-  kbd { background:#333; border-radius:3px; padding:0 4px; font-family:ui-monospace, monospace; }
-  .held { color:var(--accent); font-family:ui-monospace, monospace; min-height:1.4em; }
-  #focus { color:var(--warn); }
-  .buttons { display:flex; gap:8px; margin:8px 0; flex-wrap:wrap; }
-  button { font:inherit; padding:6px 12px; border-radius:4px; border:1px solid #555; background:#2a2a2a; color:var(--fg); cursor:pointer; }
-  button:hover { background:#383838; } button.primary { border-color:var(--accent); color:var(--accent); }
-  button[hidden] { display:none; }
-  .state.finished { color:var(--accent); }
-  @media (max-width: 800px) { main { grid-template-columns: 1fr; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:#101318; color:var(--fg); font:14px/1.35 system-ui,sans-serif; }
+  main { height:100%; display:grid; grid-template-columns:min(51%, var(--camera-width)) minmax(0,1fr);
+         grid-template-rows:auto minmax(0,1fr); gap:10px; padding:10px; }
+  header, .row { display:flex; align-items:center; gap:8px; }
+  header, .panel { background:var(--panel); padding:10px 14px; border-radius:8px; }
+  header { grid-column:1/-1; gap:12px; }
+  h1 { font-size:16px; margin:0; }
+  #conn, .name, label, small, td:first-child { color:#abb6c6; font-size:13px; }
+  #time { font-size:19px; font-weight:600; font-variant-numeric:tabular-nums; }
+  #state { margin-right:auto; font-weight:600; }
+  .running, #prim-state.done { color:var(--ok); }
+  .waiting, .frozen, #focus, #prim-state.running, #prim-state.queued { color:var(--warn); }
+  .cams { display:grid; align-self:center; justify-self:center; width:min(100%,calc((100cqh - 12px) / 1.125));
+          grid-template-columns:1fr 1fr; gap:8px; }
+  .viewport { container-type:size; display:grid; }
+  .cam { position:relative; background:black; border-radius:6px; overflow:hidden; aspect-ratio:4/3; }
+  .cam.large { grid-column:1/-1; order:-1; }
+  .cam { cursor:crosshair; }
+  .cam img { display:block; width:100%; height:100%; }
+  .cam span { position:absolute; top:6px; left:6px; padding:3px 7px; background:#070b10bb;
+              color:white; font-size:12px; border-radius:4px; pointer-events:none; }
+  aside { display:flex; flex-direction:column; gap:6px; min-width:0; min-height:0; container-type:inline-size; }
+  .instr { padding-block:6px; display:flex; flex-direction:column; gap:5px; flex:1 1 134px; min-height:0; line-height:1.45; }
+  #instruction { white-space:pre-wrap; overflow:auto; }
+  #view-tip { color:#bfe1ff; line-height:1.3; }
+  #view-tip:empty { display:none; }
+  .prims { display:grid; gap:5px; }
+  .actions { display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:6px; }
+  .arm-options { flex-wrap:wrap; }
+  .arm-options label { white-space:nowrap; }
+  #turn-pivot[aria-pressed="true"], #swing:enabled { color:#bfe1ff; border-color:var(--accent); }
+  #gripper { white-space:nowrap; }
+  .options { flex-wrap:wrap; gap:8px 16px; }
+  .options label { white-space:nowrap; }
+  #target { font-size:12px; font-variant-numeric:tabular-nums; }
+  #clear-target, .end { margin-left:auto; }
+  button, input, select { border:1px solid #46505c; border-radius:5px; font:inherit; color:var(--fg); }
+  button { background:#292f38; cursor:pointer; padding:6px 10px; white-space:nowrap; }
+  .prim { font-weight:600; padding:9px 3px; }
+  button.primary, button.on { color:#bfe1ff; background:#173b5d; border-color:var(--accent); }
+  button.stop, #prim-state:is(.failed,.refused,.stopped) { color:#ff8484; border-color:#ff6868; }
+  button:hover { background:#414c5b; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  input, select { padding:5px; background:#101318; color:white; }
+  input[type=number] { width:66px; }
+  #extra { flex:1; min-width:0; }
+  .feedback { flex:1 1 168px; min-height:84px; overflow:auto; }
+  #prim-call, #prim-result, #history, #tool { white-space:pre-wrap; overflow-wrap:anywhere; font:13px/1.4 monospace; }
+  #result { color:#abdaff; }
+  #result:empty { display:none; }
+  [popover] { max-width:min(620px,90%); max-height:80%; background:#212832; color:white; padding:16px;
+              border:1px solid #526071; border-radius:10px; overflow:auto; }
+  td { padding:3px 6px; }
+  kbd { background:#374353; padding:1px 4px; border-radius:3px; }
+  #held { color:var(--accent); }
+  #taskbar { gap:8px; padding:5px 10px; background:#18283a; border-radius:7px; }
+  #taskbar[hidden] { display:none; }
+  aside:has(#taskbar:not([hidden])) .instr { min-height:134px; }
+  aside:has(#taskbar:not([hidden])) .feedback { flex-basis:135px; }
+  #taskbar button { padding:4px 9px; }
+  #current-task { color:#bcdefe; white-space:nowrap; }
+  #task-name { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  #picker, #hint { width:min(520px, 90vw); }
+  #picker label { display:grid; gap:4px; margin:10px 0; }
+  #picker select { min-width:0; width:100%; font-size:14px; }
+  #picker .row label { flex:1; }
+  #seed { width:100%; }
+  #preview, #reference { display:block; width:100%; max-height:48vh; object-fit:contain; background:#101318; margin:10px 0; }
+  #preview { max-height:clamp(84px, 80vh - 326px, 32vh); }
+  @media (max-height: 620px) {
+    #picker { max-height:95vh; padding:10px 14px; }
+    #picker label { margin:4px 0; }
+    #preview { max-height:30vh; }
+  }
+  #cola-note:not([hidden]) + #preview { max-height:clamp(78px, 80vh - 364px, 32vh); }
+  #picker-error { color:var(--warn); }
+  #marker { position:absolute; width:18px; height:18px; margin:-9px 0 0 -9px; border:2px solid #ff3b6b; border-radius:50%;
+            box-shadow:0 0 0 1px #000; pointer-events:none; }
+  #marker::after { content:""; position:absolute; left:5px; top:5px; width:4px; height:4px; background:#ff3b6b; border-radius:50%; }
+  #upper-marker { position:absolute; width:16px; height:16px; margin:-8px;
+    border:3px solid #56ffe2; border-radius:50%; box-shadow:0 0 0 1px #102020; pointer-events:none; }
+  #smart-label.active { color:#56ffe2; }
+  #smart { accent-color:#56ffe2; }
+  #game-panel:not([hidden]), #primitive-panel:not([hidden]) { display:grid; gap:7px; }
+  #prims button { padding:5px 9px; }
+  #prims .prim { padding:8px 3px; }
+  #primitive-panel:not([hidden]) { gap:5px; }
+  #primitive-panel .row { flex-wrap:wrap; gap:5px 7px; }
+  #primitive-panel :is(input,select,button) { padding:4px 6px; }
+  #primitive-panel .assist { background:#131e29; padding:5px 7px; border-radius:6px; }
+  #primitive-panel .assist input[type=number] { width:52px; }
+  #primitive-panel .assist label { white-space:nowrap; }
+  #signal-marker { position:absolute; width:18px; height:18px; margin:-9px;
+    border:2px dashed #ffdb70; box-shadow:0 0 0 1px #111; pointer-events:none; }
+  #cue-tip { color:#bcd6e7; font-size:12px; flex-basis:100%; }
+  #cue-tip.armed, #watch-status { color:#ffdb70; }
+  #review-images, #review-scene:not([hidden]) { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin:10px 0; }
+  #grip-review img { width:100%; display:block; max-height:27vh; object-fit:contain; }
+  #recovery:not([hidden]) { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  #recovery small { flex:1; min-width:150px; }
+  #prim-call { max-height:2.8em; overflow:auto; }
+  @container (max-width:740px) {
+    #primitive-panel, #primitive-panel :is(small,label), #recovery { font-size:12px; }
+    #primitive-panel .row { gap:4px 6px; }
+    #primitive-panel .options input[type=number] { width:55px; }
+    #primitive-panel .assist input[type=number] { width:47px; }
+    #primitive-panel :is(button,select,input) { padding:3px 4px; }
+    #prims { padding:7px 9px; }
+    #prims button { padding:4px 6px; }
+    #prims .prim { padding:6px 2px; }
+    #retry-hint { font-size:12px; }
+  }
+  .console { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+  .console section { --side:#81c6ff; background:#121922; border:1px solid #303d4b; border-top:3px solid var(--side);
+    padding:6px; border-radius:8px; display:grid; gap:4px; }
+  .console section:last-child { --side:#82e7c8; }
+  .console strong { color:var(--side); }
+  .console .row { gap:5px; }
+  .console output { font-size:12px; color:var(--side); overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  #prims .console :is(button,select) { padding:3px 5px; }
+  #prims .frames button { font-size:13px; padding:3px; border-radius:5px; background:#15212d; }
+  #prims .frames button.on { border-color:var(--side); background:#234151; color:var(--side); }
+  .console [hidden] { display:none!important; }
+  .console section { grid-template-columns:minmax(0,1fr); align-content:start; }
+  .console .delta { color:var(--side); font:12px/17px system-ui; white-space:nowrap; }
+  .console .delta output { margin-left:auto; }
+  .console input[type=range] { padding:0; margin:0; accent-color:var(--side); min-width:0; width:100%; height:25px; }
+  .console .adjust { display:grid; gap:4px; }
+  .console .adjust button { font-size:13px; }
+  .console .modes, .console .frames { gap:3px; display:flex; align-items:center; }
+  .console :is(.modes,.frames) button { flex:1; }
+  .console :is(.modes,.frames) small { width:32px; font-size:11px; color:var(--side); }
+  .console .modes button { font-size:12px; }
+  .console .modes button.on { background:var(--side); color:#101b2a; font-weight:bold; }
+  .console .step-row strong { white-space:nowrap; font-size:13px; }
+  #prims .console .step-row select { font-size:12px; padding-inline:1px; }
+  .console .step-row small { font-size:11px; }
+  .console .step-row { gap:3px; }
+  #prims .console .modes button { padding:3px 1px; }
+  :root { --panel:#19212b; --fg:#edf2f8; }
+  header, .panel { border:1px solid #2c3948; }
+  button, select, input { border-radius:6px; }
+  button:focus-visible, select:focus-visible, input:focus-visible { outline:2px solid #8dcaff; outline-offset:2px; }
+  button:enabled:hover { border-color:#91bbdf; }
+  #prims > .row:first-child { flex-wrap:wrap; gap:6px; }
+  #prims > .row:first-child button[aria-pressed] { font-weight:600; padding:6px 9px; }
+  #prims:has(.contacts-active) :is(#surface-label,#target,#clear-target,#recovery),
+  #primitive-panel.contacts-active .arm-options :is(label:has(#turn-axis),#swing,#turn-pivot),
+  #primitive-panel.contacts-active :is(.options,.assist,.row:has(#extra)),
+  #primitive-panel.contacts-active .actions button:not([data-prim="grasp"],#stop,#open,#close) { display:none; }
+  #primitive-panel.contacts-active { gap:10px; padding-block:6px; }
+  #primitive-panel.contacts-active :is(button,select,input[type=number]) { min-height:32px; }
+  #primitive-panel.contacts-active .actions { display:flex; }
+  #primitive-panel.contacts-active .actions button { flex:1; }
+  #primitive-panel.contacts-active [data-prim="grasp"] { min-height:40px; }
+  #primitive-panel.contacts-active [data-prim="grasp"]:enabled { background:#63e2bd; border-color:#63e2bd; color:#092e28; }
+  #contact-panel:not([hidden]) { display:grid; gap:10px; padding:13px; background:#101923; border:1px solid #324657; border-radius:9px; }
+  #wrist-guide { display:flex; align-items:center; gap:10px; }
+  #wrist-guide small { flex:1; line-height:1.45; color:#c1d3e4; }
+  #wrist-guide strong { color:#88decf; }
+  .cam.wrist-focus { outline:2px solid #74ebce; outline-offset:-2px; }
+  .cam.wrist-focus span { background:#103b36; color:#adfff0; }
+  #contact-steps { display:flex; gap:6px; }
+  #contact-steps span { flex:1; font-size:13px; color:#aebdce; border-top:3px solid #384a5c; padding-top:6px; }
+  #contact-steps .next { color:#ffdb90; border-color:#ffca59; font-weight:600; }
+  #contact-steps .done { color:#74ebce; border-color:#4cc6ad; }
+  #contact-status { line-height:1.45; min-height:2.9em; color:#edf4ff; font-size:14px; }
+  #contact-status.error { color:#ffb5a7; }
+  #contact-metrics:not([hidden]) { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; }
+  #contact-metrics small { padding:6px 8px; background:#1c2b3a; border-radius:5px; }
+  #contact-metrics strong { display:block; color:#fff; font:600 15px/1.6 system-ui; font-variant-numeric:tabular-nums; }
+  #contact-legend { display:flex; flex-wrap:wrap; gap:6px 16px; align-items:center; }
+  #contact-legend span::before { content:""; display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--key); margin-right:6px; }
+  #contact-legend .line::before { width:16px; height:3px; vertical-align:middle; }
+  .arm-options label:has(#lift-after-grasp) { display:flex; align-items:center; gap:4px; }
+  #contact-depth { width:60px; }
+  #contact-preview { margin-left:auto; }
+  .cam span { z-index:1; }
+  @media(max-width:760px) {
+    main { display:flex; flex-direction:column; padding:6px; gap:6px; }
+    header { flex-wrap:wrap; gap:6px; }
+    .viewport { container-type:normal; }
+    .cams { width:100%; max-width:520px; }
+    aside { container-type:normal; }
+    .instr, .feedback { flex:auto; }
+    #prims { min-width:0; overflow:auto; grid-template-columns:minmax(0,1fr); }
+    #game-panel:not([hidden]), #primitive-panel:not([hidden]), .console { grid-template-columns:minmax(0,1fr); }
+    #game-panel > .row, #prims > .row, #recovery { flex-wrap:wrap; }
+    #primitive-panel > .actions { grid-auto-flow:row; grid-template-columns:repeat(3,minmax(0,1fr)); }
+    #primitive-panel > .actions button { white-space:normal; }
+    #taskbar { flex-wrap:wrap; }
+    #task-name { order:1; flex-basis:100%; }
+    #contact-legend { gap:5px 10px; }
+    #contact-legend span { font-size:12px; }
+    #surface-label, #target { overflow-wrap:anywhere; }
+    #prims :is(button,select,input[type=number]) { min-height:34px; }
+    #contact-metrics:not([hidden]) { grid-template-columns:repeat(2,1fr); }
+    #contact-steps span { font-size:12px; }
+    #contact-panel { min-width:0; }
+    #contact-preview { margin-left:0; }
+
+  }
+  #paths, .contacts { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+  .cam img { user-select:none; touch-action:none; }
+  .rotation { display:grid; grid-template-columns:86px 1fr; align-items:center; gap:10px; }
+  .dial { width:86px; height:86px; display:grid; place-items:center; border-radius:50%;
+    background:radial-gradient(circle,#203448 40%,#102030 59%,transparent 60%),
+      repeating-conic-gradient(#7394aa 0deg 1.5deg,transparent 1.5deg 15deg);
+    touch-action:none; cursor:grab; user-select:none; position:relative; color:#84eddf;
+    font-size:20px; font-weight:650; font-variant-numeric:tabular-nums; }
+  .dial:active { cursor:grabbing; }
+  .needle { position:absolute; inset:0; transform:rotate(0deg); }
+  .needle::before { content:""; position:absolute; top:0; left:41px; width:4px; height:14px;
+    border-radius:3px; background:#65e4cf; box-shadow:0 0 7px #47fcdc88; }
+  .presets { display:grid; grid-template-columns:1fr 1fr; gap:4px; }
+  #prims .presets button { padding:2px; }
+  #prims .execute { background:#10433f; color:#abfff1; border-color:#41b9a7; font-weight:600; }
+  #prims button:enabled:hover { filter:brightness(1.25); }
+  #game-hint { color:#bcd6e7; }
+  aside:has(#game-panel:not([hidden])) #prim-call { display:none; }
+  aside:has(#game-panel:not([hidden])) .instr { font-size:13px; line-height:1.32; }
 </style>
 </head>
 <body>
 <main>
-  <section class="cams" id="cams">
-    <div class="cam head"><span>head</span><img id="cam-head" alt=""></div>
-  </section>
+  <header>
+    <h1>RoboClock</h1>
+    <strong id="live-rate" hidden></strong>
+    <small id="rec" style="color:#ff8484"></small>
+    <small id="conn">connecting…</small>
+    <span id="state">–</span>
+    <label id="camera-rate" hidden>Camera
+      <select id="fps" title="Target frames per simulated second at 1×">
+        <option value="auto">Auto</option>
+        <option value="1">1 fps</option><option value="2">2 fps</option>
+        <option value="5">5 fps</option><option value="10">10 fps</option>
+      </select>
+    </label>
+    <span class="row"><small>Sim time</small><span id="time">–</span></span>
+    <button id="start" class="primary" hidden>Start</button>
+    <button id="give-up" class="stop" hidden>Give up</button>
+    <button id="again" class="primary" hidden>Try again (same seed)</button>
+    <button id="continue" class="primary" hidden>Continue</button>
+    <button popovertarget="details">Status &amp; keys</button>
+  </header>
+  <div class="viewport">
+    <section class="cams" id="cams">
+      <div class="cam head large"><span>Head · Click to target</span><img id="cam-head" alt=""><svg id="paths" viewBox="0 0 640 480" aria-hidden="true">
+        <g id="left-path" color="#81c6ff"></g><g id="right-path" color="#82e7c8"></g>
+      </svg><div id="marker" hidden></div><div id="upper-marker" hidden></div><div id="signal-marker" hidden></div></div>
+      <div class="cam"><span>Left wrist · Click to target</span><img id="cam-left_wrist" alt=""></div>
+      <div class="cam"><span>Right wrist · Click to target</span><img id="cam-right_wrist" alt=""></div>
+    </section>
+  </div>
   <aside>
-    <h1>RoboClock teleop</h1>
-    <div id="conn">connecting…</div>
-    <div class="state" id="state">–</div>
+    <div class="row" id="taskbar" hidden>
+      <strong id="current-task"></strong><small id="task-name"></small>
+      <button id="show-hint" class="end" popovertarget="hint">Hint image</button>
+      <button id="change-task" class="primary" popovertarget="picker">Change task</button>
+    </div>
+    <div class="panel instr">
+      <div id="instruction"></div>
+      <small id="view-tip"></small>
+    </div>
+    <section class="panel prims" id="prims" aria-label="Arm controls">
+      <div class="row">
+        <button id="game-mode" class="on" aria-pressed="true">Manual</button>
+        <button id="primitive-mode" aria-pressed="false">Primitives</button>
+        <button id="two-point-start" aria-pressed="false" title="Fine-tune a grasp when the object is close to the wrist camera">Two-point grasp · Close-up</button>
+        <select id="practice-rate" aria-label="Playback speed" hidden>
+          <option value="0.1">0.1×</option><option value="0.25">0.25×</option>
+          <option value="0.5">0.5×</option><option value="1" selected>1×</option>
+        </select>
+        <small class="end" id="surface-label">Target</small>
+        <span id="target">Click a camera view</span>
+        <button id="clear-target">Clear target</button>
+      </div>
+      <div id="game-panel">
+        <div class="console" id="console"></div>
+        <div class="row">
+          <button id="pair" aria-pressed="false">Pair</button>
+          <button id="run-pair" class="execute" disabled>Run both</button>
+          <small id="game-hint"></small>
+          <button class="stop end" id="game-stop">Stop both</button>
+        </div>
+      </div>
+      <div id="primitive-panel" hidden>
+      <div class="row arm-options">
+        <button id="arm-left" data-arm="left">Left arm</button>
+        <button id="arm-right" data-arm="right">Right arm</button>
+        <label><span id="planner-label">Grasp planner</span> <select id="grasp-planner" title="Hybrid uses Original if no model grasp is available. Use default approach for automatic planning.">
+          <option value="hybrid">Hybrid</option><option value="original">Original</option>
+          <option value="contact">Contact-GraspNet</option>
+          <option value="two_top">Top-down</option>
+          <option value="two_6d">Angled (6D)</option>
+        </select></label>
+        <label class="end"><input type="checkbox" id="lift-after-grasp" checked> Lift after grasp</label>
+        <label>Axis <select id="turn-axis" title="Auto uses the wrist for Turn and vertical Z for Swing. X, Y and Z are world axes.">
+          <option value="">Auto</option><option value="0">X</option><option value="1">Y</option><option value="2">Z</option>
+        </select></label>
+        <button id="turn-pivot" disabled aria-pressed="false" title="Click the hinge, set the pivot, then click the handle">Set pivot</button>
+        <button id="swing" disabled title="Grip the selected handle and turn it around the saved pivot using Axis and angle°">Swing</button>
+      </div>
+      <div id="contact-panel" hidden>
+        <div id="wrist-guide">
+          <small><strong>Fine-tune in the wrist view.</strong> If the object looks small, use Manual to move closer until both edges are clear. Then return here to pick A and B.</small>
+          <button id="contact-view" type="button">Enlarge head view</button>
+        </div>
+        <div id="contact-steps" aria-label="Grasp progress"><span>1. Pick A</span><span>2. Pick B</span><span>3. Preview</span><span>4. Grasp</span></div>
+        <div id="contact-status" role="status"></div>
+        <div id="contact-metrics" hidden>
+          <small>Span<strong id="span-value"></strong></small><small>Opening<strong id="opening-value"></strong></small>
+          <small>Rotation<strong id="rotation-value"></strong></small><small>IK error<strong id="miss-value"></strong></small>
+        </div>
+        <small id="contact-legend"><span style="--key:#ff6060">Point A</span><span style="--key:#58bfff">Point B</span><span class="line" style="--key:#53ffbd">Gripper</span><span class="line" style="--key:#ffc857">Approach</span></small>
+        <div class="row">
+          <label id="depth-label" title="Distance below the selected top surface">Depth <input id="contact-depth" type="number" min="0" max="150" value="20" required> mm</label>
+          <button id="contact-undo">Undo point</button>
+          <button id="contact-reset">Start over</button>
+          <button id="contact-preview">Preview again</button>
+        </div>
+      </div>
+      <div class="actions" aria-label="at target">
+        <button class="prim" data-prim="move" data-ref="to" data-needs="target">Move to</button>
+        <button class="prim" data-prim="grasp" data-ref="object" data-needs="target">Grasp</button>
+        <button class="prim" data-prim="place" data-ref="target" data-needs="target">Place</button>
+        <button class="prim" data-prim="press" data-ref="target" title="Check hand travel and retraction. Confirm the effect in the camera.">Verified Press</button>
+        <button class="prim" data-prim="push" data-ref="target">Push</button>
+        <button class="prim" data-prim="pull" data-ref="target">Pull</button>
+        <button class="prim" data-prim="turn" data-ref="target">Turn</button>
+      </div>
+      <div class="actions" aria-label="hand">
+        <button class="prim" data-prim="move_by">Move by</button>
+        <button class="prim" data-prim="home">Home</button>
+        <button class="prim" id="open">Open</button>
+        <button class="prim" id="close">Close</button>
+        <button class="prim" data-prim="wait" id="wait">Wait</button>
+        <button class="prim stop" id="stop">Stop</button>
+      </div>
+      <div class="row options">
+        <label>approach <select id="approach" title="Targeted Turn compares top and front unless you choose a direction"><option value="">default (Turn auto)</option><option>top</option><option>front</option><option>keep</option></select></label>
+        <label>angle° <input id="angle" type="number" value="-90" step="5"></label>
+        <label>XYZ (m) <input id="dx" type="number" value="0" step="0.01"> <input id="dy" type="number" value="0" step="0.01"> <input id="dz" type="number" value="0.05" step="0.01"></label>
+        <label><input id="guard" type="checkbox"> guard</label>
+        <label>place <select id="mode"><option>on</option><option>into</option><option>drop</option></select></label>
+        <label>wait s <input id="seconds" type="number" value="1" step="0.5" min="0"></label>
+      </div>
+      <div class="row assist">
+        <label id="smart-label" title="Use the teal upper surface for Safe Hover and a top press. Uncheck to use your red click."><input id="smart" type="checkbox" checked> Smart Target</label>
+        <button id="hover" data-needs="target" title="Check the route, approach from above and verify the measured position.">Safe Hover</button>
+        <select id="clearance" aria-label="Hover height"><option value="2">2 cm</option><option value="4" selected>4 cm</option><option value="6">6 cm</option><option value="10">10 cm</option></select>
+        <select id="hover-grip" aria-label="Gripper during hover"><option value="close">Close</option><option value="keep">Keep grip</option></select>
+        <button class="execute" id="quick" title="Fast downward stroke from the current pose, then hold. Stop cancels a pending signal.">Quick ↓</button>
+        <label><input required id="stroke" aria-label="Quick stroke in millimetres" type="number" min="1" max="150" step="1" value="85"> mm</label>
+      </div>
+      <div class="row assist">
+        <button id="signal" aria-pressed="false">Pick signal</button>
+        <select id="signal-mode" aria-label="Visible signal" title="Wait for a new change or for the next onset of the selected color.">
+          <option value="change">Change</option><option value="green">Green</option><option value="red">Red</option>
+        </select>
+        <label>Timeout <input required id="timeout" type="number" min="0.1" max="60" step="0.1" value="15"> s</label>
+        <label title="Only Verified Press repeats. Each press waits for a fresh cue.">Repeat on Signal × <input required id="repeat" aria-label="Repeat on Signal" type="number" min="1" max="12" step="1" value="1"></label>
+        <small id="cue-tip" role="status"></small>
+      </div>
+      <div class="row assist">
+        <strong>Pour</strong>
+        <select id="pour-axis" aria-label="Pour axis"><option value="1">World Y</option><option value="0">World X</option></select>
+        <label><input required id="pour-angle" aria-label="Pour angle in degrees" type="number" min="1" max="180" value="15">°</label>
+        <button id="pour-minus" title="Tilt in place by the negative angle, keeping the grip">Pour −</button>
+        <button id="pour-plus" title="Tilt in place by the positive angle, keeping the grip">Pour +</button>
+        <small>Keep grip · Reverse to tilt back</small>
+      </div>
+      <div class="row">
+        <span class="name">extra args</span>
+        <input id="extra" type="text" placeholder='JSON merged into the call, e.g. {"depth": 0.02, "lift": 0.1}'>
+      </div>
+      </div>
+      <div class="row"><small>Grippers</small><span id="gripper">–</span><small id="watch-status"></small>
+        <button id="review-grip" class="end" popovertarget="grip-review" hidden>Compare wrist</button>
+      </div>
+      <div id="recovery" hidden>
+        <small id="retry-hint"></small>
+        <button id="back-off" title="Lift the selected hand by 4 cm now, keeping its grip">Lift ↑ 4 cm</button>
+        <button id="retry" class="primary">Retry</button>
+      </div>
+    </section>
+    <section class="panel feedback">
+      <div class="row"><small>Last action</small><strong id="prim-state">–</strong>
+        <button class="end" popovertarget="calls">History</button>
+      </div>
+      <div id="prim-call"></div>
+      <div id="prim-result"></div>
+      <div id="result"></div>
+      <div id="held"></div><div id="focus"></div>
+    </section>
+  </aside>
+</main>
+<div popover id="picker">
+  <div class="row"><strong>Choose a task</strong><button class="end" popovertarget="picker" popovertargetaction="hide">Close</button></div>
+  <label>Domain<select id="domain"></select></label>
+  <label>Task<select id="task"></select></label>
+  <div class="row">
+    <label>Difficulty<select id="difficulty"></select></label>
+    <label>Seed<input id="seed" type="number" min="0" max="2147483647" step="1" required value="0"></label>
+  </div>
+  <small id="cola-note" hidden>Easy approximates flow. Medium and Hard use particle physics.</small>
+  <img id="preview" alt="Task preview">
+  <div class="row"><small>Reference image · Your scene may differ.</small>
+    <button id="load-task" class="primary end">Load task</button></div>
+  <div id="picker-error" role="alert"></div>
+</div>
+<div popover id="hint">
+  <div class="row"><strong id="hint-title"></strong><button class="end" popovertarget="hint" popovertargetaction="hide">Close</button></div>
+  <img id="reference" alt="Task reference">
+  <small>Example from the RoboClock gallery. Follow the current instructions. The clock keeps running.</small>
+</div>
+<div popover id="calls"><strong>Action history</strong><div id="history"></div></div>
+<div popover id="grip-review">
+  <div class="row"><strong id="review-arm"></strong><button class="end" popovertarget="grip-review" popovertargetaction="hide">Close</button></div>
+  <div id="review-images"><div>After closing<img id="before-lift" alt="After closing"></div><div><span id="review-stage">After lifting</span><img id="after-lift" alt="After motion"></div></div>
+  <div id="review-scene" hidden><div>Head · before approach<img id="scene-before" alt="Before approach"></div><div>Head · after release<img id="scene-after" alt="After release"></div></div>
+  <small id="review-tip"></small>
+</div>
+<div popover id="details">
     <table>
       <tr><td>episode</td><td id="episode">–</td></tr>
-      <tr><td>sim time</td><td id="time">–</td></tr>
       <tr><td>speed</td><td id="speed">–</td></tr>
       <tr><td>achieved</td><td id="achieved">–</td></tr>
       <tr><td>arm</td><td id="arm">–</td></tr>
-      <tr><td>grippers</td><td id="gripper">–</td></tr>
-      <tr><td>last result</td><td id="result">–</td></tr>
+      <tr><td>tool points</td><td id="tool">–</td></tr>
     </table>
-    <div class="buttons">
-      <button id="restart">Restart episode</button>
-      <button id="again" class="primary" hidden>Restart (same seed)</button>
-      <button id="continue" class="primary" hidden>Continue</button>
-    </div>
-    <div class="instr" id="instruction"></div>
-    <div class="held" id="held"></div>
-    <div id="focus"></div>
     <table>
-      <tr><td><kbd>Enter</kbd></td><td>start / resume</td></tr>
-      <tr><td><kbd>P</kbd></td><td>freeze / unfreeze (no sim time passes)</td></tr>
-      <tr><td><kbd>.</kbd></td><td>while frozen: advance 0.1 s</td></tr>
+      <tr><td><kbd>Enter</kbd></td><td>start</td></tr>
       <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>slower / faster (0.1×–1×)</td></tr>
       <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></td><td>left / right / both arms</td></tr>
       <tr><td><kbd>W</kbd><kbd>S</kbd></td><td>forward / back</td></tr>
@@ -71,18 +450,27 @@
       <tr><td><kbd>J</kbd><kbd>L</kbd></td><td>roll</td></tr>
       <tr><td><kbd>Shift</kbd></td><td>fine motion (hold)</td></tr>
       <tr><td><kbd>Space</kbd></td><td>open / close gripper</td></tr>
-      <tr><td><kbd>H</kbd></td><td>return arm to start pose</td></tr>
-      <tr><td><kbd>Backspace</kbd></td><td>restart the episode (asks first)</td></tr>
+      <tr><td><kbd>H</kbd></td><td>return arm to start pose (Primitive only)</td></tr>
     </table>
-  </aside>
-</main>
+</div>
 <script>
 (() => {
+  // Keep a usable control grid in compact browser windows.
+  function fitDashboard() {
+    const narrow = innerWidth <= 760;
+    const scale = narrow ? 1 : Math.min(1, innerWidth / 1160, innerHeight / 879);
+    const main = document.querySelector("main");
+    main.style.zoom = scale;
+    main.style.height = narrow ? "auto" : Math.floor(innerHeight / scale) + "px";
+    main.style.setProperty("--camera-width", (innerHeight / scale - 96) / 1.125 + "px");
+  }
+  addEventListener("resize", fitDashboard);
+  fitDashboard();
+
   const MOTION = new Set(["KeyW","KeyS","KeyA","KeyD","KeyR","KeyF","KeyQ","KeyE",
                           "KeyI","KeyK","KeyJ","KeyL","ShiftLeft","ShiftRight"]);
   const COMMANDS = {
     Enter: {command:"start"}, NumpadEnter: {command:"start"},
-    KeyP: {command:"freeze"}, Period: {command:"step"},
     BracketLeft: {command:"speed", value:"down"}, BracketRight: {command:"speed", value:"up"},
     Digit1: {command:"arm", value:"left"}, Digit2: {command:"arm", value:"right"},
     Digit3: {command:"arm", value:"both"},
@@ -99,7 +487,10 @@
     return base.replace(/^http/, "ws") + "ws";
   }
 
-  function send(obj) { if (socket && socket.readyState === 1) socket.send(JSON.stringify(obj)); }
+  function send(obj) {
+    if (obj.command === "start") obj = {...obj, record:true};
+    if (socket && socket.readyState === 1) socket.send(JSON.stringify(obj));
+  }
   function sendKeys() { send({keys: [...held]}); $("held").textContent = [...held].join(" "); }
 
   function camera(name) {
@@ -114,42 +505,372 @@
     return img;
   }
 
+  // Rasterize only the dashboard. Embedded camera JPEGs keep the canvas origin-clean.
+  let capture = null, pointer = null;
+  addEventListener("pointermove", e => { pointer = [e.clientX, e.clientY]; });
+  async function drawPage(ctx) {
+    const root = document.createElement("div");
+    root.style.cssText = "width:100%;height:100%;overflow:hidden;background:#101318;color:#ddd";
+    root.append(document.querySelector("style").cloneNode(true), document.querySelector("main").cloneNode(true));
+    const open = document.querySelector(":popover-open");
+    if (open) {
+      const box = open.getBoundingClientRect(), copy = open.cloneNode(true);
+      copy.style.cssText = `display:block;position:absolute;margin:0;top:${box.top}px;left:${box.left}px;width:${box.width}px`;
+      root.append(copy);
+    }
+    for (const node of root.querySelectorAll("input,select")) {
+      const live = $(node.id);
+      if (node.tagName === "SELECT") {
+        for (const opt of node.options) opt.toggleAttribute("selected", opt.value === live.value);
+      } else {
+        node.setAttribute("value", live.value);
+        node.toggleAttribute("checked", live.checked);
+      }
+    }
+    for (const img of root.querySelectorAll("img")) {
+      const source = $(img.id);
+      if (!source.naturalWidth) { img.removeAttribute("src"); continue; }
+      const frame = document.createElement("canvas");
+      frame.width = source.naturalWidth;
+      frame.height = source.naturalHeight;
+      frame.getContext("2d").drawImage(source, 0, 0);
+      img.src = frame.toDataURL("image/jpeg", 0.9);
+    }
+    const markup = new XMLSerializer().serializeToString(root);
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${innerWidth}" height="${innerHeight}"><foreignObject width="100%" height="100%">${markup}</foreignObject></svg>`;
+    const image = new Image();
+    image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+    await image.decode();
+    ctx.drawImage(image, 0, 0, ctx.canvas.width, ctx.canvas.height);
+    if (pointer) {
+      ctx.beginPath();
+      ctx.arc(pointer[0] * ctx.canvas.width / innerWidth, pointer[1] * ctx.canvas.height / innerHeight, 6, 0, Math.PI*2);
+      ctx.strokeStyle = "#ffb340";
+      ctx.lineWidth = 3;
+      ctx.stroke();
+    }
+  }
+
+  addEventListener("click", e => {
+    if (!capture || capture.ending) return;
+    const el = e.target.closest("button,img,input,select");
+    if (el) send({ui:"click", control:el.id || el.dataset.prim || el.getAttribute("popovertarget") || "",
+                  x:e.clientX, y:e.clientY, width:innerWidth, height:innerHeight});
+  }, true);
+
+  function startVideo(id) {
+    const ws = socket;
+    const badge = $("rec");
+    const canvas = document.createElement("canvas");
+    const narrow = innerWidth <= 760;
+    const scale = narrow ? 1 : Math.min(1, 1920 / innerWidth, 1080 / innerHeight);
+    canvas.width = 2 * Math.ceil(innerWidth * scale / 2);
+    canvas.height = 2 * Math.ceil(innerHeight * scale / 2);
+    const ctx = canvas.getContext("2d");
+    const session = {id, ending:false};
+    capture = session;
+    badge.textContent = "● REC";
+    badge.title = "Recording " + id + ". The result determines the final folder.";
+    try {
+      const stream = canvas.captureStream(6);
+      const recorder = new MediaRecorder(stream, {mimeType:"video/webm;codecs=vp8", videoBitsPerSecond:2500000});
+      let failed = false;
+      recorder.ondataavailable = e => {
+        if (!e.data.size || ws.readyState !== 1) return;
+        if (ws.bufferedAmount > 8000000) { failed = true; session.ending = true; return; }
+        for (let i=0; i<e.data.size; i+=262144) ws.send(e.data.slice(i, i+262144));
+      };
+      recorder.onstop = () => {
+        stream.getTracks().forEach(track => track.stop());
+        if (ws.readyState === 1) ws.send(JSON.stringify({video_end:!failed}));
+      };
+      recorder.onerror = () => { failed = true; session.ending = true; };
+      recorder.start(500);
+      async function frame() {
+        const last = session.ending;
+        try { await drawPage(ctx); }
+        catch (error) { console.error(error); failed = true; }
+        if (last || failed || ws.readyState !== 1) {
+          if (recorder.state !== "inactive") setTimeout(() => recorder.stop(), 220);
+        } else setTimeout(frame, 160);
+      }
+      frame();
+    } catch (error) {
+      console.error(error);
+      send({video_end:false});
+      badge.textContent = "REC failed";
+    }
+  }
+
+  function recordingStatus(s) {
+    if (s.video_saved !== undefined) {
+      $("rec").textContent = s.video_saved ? "Saved" : "REC failed";
+      $("rec").title = s.folder ? "Under the recording root (default web_result/)\n" + s.folder : "";
+      capture = null;
+      $("continue").disabled = $("again").disabled = $("start").disabled = false;
+      return;
+    }
+    if (s.web_recording && s.state === "waiting" && !capture) {
+      $("rec").textContent = "Auto REC";
+      $("rec").title = "Start saves this page and actions by domain, task, success or failure, and date (UTC).";
+    }
+    if (s.record_error) $("rec").textContent = "Log error";
+    if (s.capture && !capture) startVideo(s.capture);
+    if (capture && !s.capture && !capture.ending) {
+      capture.ending = true;
+      $("rec").textContent = "Saving…";
+      $("continue").disabled = $("again").disabled = $("start").disabled = true;
+    }
+  }
+
   function connect() {
+    let frameId, frameGeometry;
     socket = new WebSocket(socketUrl());
     socket.binaryType = "arraybuffer";
     socket.onopen = () => { $("conn").textContent = "connected"; sendKeys(); };
-    socket.onclose = () => { $("conn").textContent = "disconnected, retrying…"; setTimeout(connect, 1000); };
+    socket.onclose = () => { resetAssist(); setTarget(null); if (capture) recordingStatus({video_saved:false}); $("conn").textContent = "disconnected, retrying…"; setTimeout(connect, 1000); };
     socket.onmessage = event => {
-      if (typeof event.data === "string") return status(JSON.parse(event.data));
+      if (typeof event.data === "string") {
+        const data = JSON.parse(event.data);
+        if ("grip_review" in data) return showReview(data.grip_review);
+        if ("frame" in data) { frameId = data.frame; frameGeometry = data.geometry; return; }
+        if ("located" in data) {
+          if (data.located === pickRequest && pendingPixel) {
+            const pixel = pendingPixel;
+            pendingPixel = null;
+            if (pixel.contact) {
+              if (data.pick && data.xyz) contacts.push({...pixel, xyz:data.xyz, pick:data.pick});
+              contactNote = data.error || "";
+              displayTarget(null, contacts.length === 2 ? "Both points selected" : "Pick a contact");
+              if (contacts.length === 2) $("contact-preview").click();
+              return;
+            }
+            displayTarget(data.xyz ? {...pixel, xyz:data.xyz, pick:data.pick, into:data.into, upper:data.upper} : null, data.error);
+          }
+          return;
+        }
+        return status(data);
+      }
       const bytes = new Uint8Array(event.data);
       const name = new TextDecoder().decode(bytes.subarray(1, 1 + bytes[0]));
       const img = camera(name);
       const url = URL.createObjectURL(new Blob([bytes.subarray(1 + bytes[0])], {type: "image/jpeg"}));
-      const old = img.src;
-      img.onload = () => { if (old.startsWith("blob:")) URL.revokeObjectURL(old); };
+      const old = img.src, frame = frameId, calibration = frameGeometry;
+      img.onload = () => {
+        img.dataset.frame = frame;
+        img.geometry = calibration;
+        if (twoPoint()) updateContactView();
+        if (contacts.length) drawContacts();
+        if (name === "head") {
+          geometry = calibration;
+          updateGame();
+        }
+        if (old.startsWith("blob:")) URL.revokeObjectURL(old);
+      };
       img.src = url;
     };
   }
 
+  $("fps").onchange = () => {
+    send({command:"camera_fps", value:$("fps").value === "auto" ? "auto" : Number($("fps").value)});
+    $("fps").blur();
+  };
+  let catalog, current, taskState;
+  function hintPath(domain, task) {
+    return new URL("hints/" + domain + "-" + task + ".webp", socketUrl().replace(/^ws/, "http")).href;
+  }
+  function previewTask() {
+    $("preview").src = hintPath($("domain").value, $("task").value);
+    $("cola-note").hidden = $("domain").value !== "household" || $("task").value !== "C2";
+  }
+  function populateTasks() {
+    const group = catalog[$("domain").value];
+    $("task").replaceChildren(...Object.entries(group.tasks).map(([id, name]) => new Option(id + " · " + name, id)));
+    $("difficulty").replaceChildren(...group.difficulties.map(d => new Option(d, d)));
+    previewTask();
+  }
+  $("domain").onchange = populateTasks;
+  $("task").onchange = previewTask;
+  $("change-task").onclick = () => {
+    $("domain").value = current.domain;
+    populateTasks();
+    for (const key of ["task", "difficulty", "seed"]) $(key).value = current[key];
+    $("picker-error").textContent = "";
+    previewTask();
+  };
+  $("show-hint").onclick = () => {
+    $("hint-title").textContent = $("current-task").textContent;
+    $("reference").src = hintPath(current.domain, current.task);
+  };
+  $("load-task").onclick = () => {
+    if (!$("seed").reportValidity()) return;
+    if (socket?.readyState !== 1) { $("picker-error").textContent = "Reconnecting…"; return; }
+    send({command:"load_task", value:{domain:$("domain").value, task:$("task").value,
+      difficulty:$("difficulty").value, seed:$("seed").valueAsNumber}});
+  };
+  function taskStatus(s) {
+    if (!catalog || !s.selection) return;
+    const item = s.selection, group = catalog[item.domain];
+    const switched = !current || item.domain !== current.domain || item.task !== current.task ||
+      item.difficulty !== current.difficulty || item.seed !== current.seed;
+    if (taskState !== s.state || switched) {
+      taskState = s.state;
+      current = item;
+      $("practice-rate").hidden = item.difficulty !== "easy";
+      $("taskbar").hidden = false;
+      $("current-task").textContent = group.label + " · " + item.task;
+      $("task-name").textContent = group.tasks[item.task] + " · " + item.difficulty + " · seed " + item.seed;
+      if (item.domain === "sports" && item.task === "A1" && item.difficulty === "easy")
+        $("task-name").textContent += " · Fast physics";
+      if (item.domain === "household" && item.task === "C2" && item.difficulty === "easy")
+        $("task-name").textContent = "Fast flow (approx.) · " + $("task-name").textContent;
+      $("task-name").title = $("task-name").textContent;
+      const chess = item.domain === "sports" && item.task === "A1";
+      for (const side of ["left", "right"]) {
+        const label = (chess ? "White · " : "") + (side === "left" ? "Left arm" : "Right arm");
+        $("arm-" + side).textContent = label;
+        const section = $(side + "-speed").closest("section");
+        section.querySelector("strong").textContent = label;
+        section.setAttribute("aria-label", label);
+      }
+      const loading = s.state === "loading" || s.state === "load_error";
+      $("prims").inert = loading;
+      $("cams").inert = loading;
+      if (loading || switched) {
+        resetAssist();
+        $("picker").hidePopover();
+        $("hint").hidePopover();
+        setTarget(null);
+        $("extra").value = "";
+        $("approach").value = "";
+        $("mode").value = "on";
+        $("guard").checked = false;
+        for (const id of ["angle", "dx", "dy", "dz", "seconds"]) $(id).value = $(id).defaultValue;
+        $("turn-axis").value = "";
+        $("lift-after-grasp").checked = true;
+        held.clear();
+        if (loading) for (const img of document.querySelectorAll(".cam img")) {
+          if (img.src.startsWith("blob:")) URL.revokeObjectURL(img.src);
+          img.removeAttribute("src");
+        }
+      }
+    }
+    const canSwitch = ["waiting","finished","load_error"].includes(s.state) && !capture;
+    $("change-task").disabled = $("load-task").disabled = !canSwitch;
+    $("change-task").title = canSwitch ? "Select a domain and task" : "Finish the current attempt first";
+    if (!canSwitch) $("picker").hidePopover();
+  }
   function status(s) {
+    if (s.catalog) {
+      catalog = s.catalog;
+      $("domain").replaceChildren(...Object.entries(catalog).map(([k,v]) => new Option(v.label,k)));
+      return;
+    }
+    if (s.selection_error) { $("picker-error").textContent = s.selection_error; return; }
+    recordingStatus(s);
+    if (s.video_saved !== undefined) {
+      if (current) taskStatus({state:taskState, selection:current});
+      return;
+    }
+    taskStatus(s);
+    if (s.realtime !== undefined) {
+      $("camera-rate").hidden = $("live-rate").hidden = !s.realtime;
+      $("live-rate").textContent = s.achieved == null ? "RT" : s.achieved.toFixed(2) + "×";
+      $("live-rate").title = "Measured simulation speed. Target " + s.speed + "×. Use [ and ] to change speed.";
+      const rate = String(s.camera_fps);
+      const auto = $("fps").querySelector('option[value="auto"]');
+      auto.textContent = rate === "auto" && s.stream_fps != null ? "Auto · " + s.stream_fps + " fps" : "Auto";
+      $("fps").title = "Auto adapts to this task’s physics and rendering time. Fixed rates apply at 1×.";
+      if (![...$("fps").options].some(o => o.value === rate))
+        $("fps").add(new Option(rate + " fps", rate));
+      if (document.activeElement !== $("fps")) $("fps").value = rate;
+    }
     if (s.state !== undefined) { $("state").textContent = s.state; $("state").className = "state " + s.state; }
-    if (s.episode !== undefined) $("episode").textContent = s.episode;
+    if (s.episode !== undefined && $("episode").textContent !== String(s.episode)) {
+      resetAssist();
+      staged = {};
+      setTarget(null);
+      $("episode").textContent = s.episode;
+    }
     if (s.sim_time !== undefined) $("time").textContent = Number(s.sim_time).toFixed(2) + " s";
+    // A long-running simulator can still send the previous button-based hint.
+    let tip = s.observation_hint || "";
+    if (tip.startsWith("Primitive → ")) {
+      const cue = tip.split("wrist close-up. ")[1];
+      tip = "Move the arm in small steps for a closer wrist view.";
+      if (cue && cue !== "Check the wrist view before moving closer.") tip += " " + cue;
+    }
+    if (s.state === "finished" && s.result?.feedback) tip = s.result.feedback;
+    if ($("view-tip").textContent !== tip) $("view-tip").textContent = tip;
+    if (s.speed !== undefined) $("practice-rate").value = String(s.speed);
     if (s.speed !== undefined) $("speed").textContent = s.speed + "×";
     $("achieved").textContent = s.achieved == null ? "–" : s.achieved.toFixed(2) + "×";
-    if (s.selected !== undefined) $("arm").textContent = s.selected;
+    if (s.selected !== undefined) {
+      if ($("arm").textContent !== s.selected) invalidateContacts();
+      $("arm").textContent = s.selected;
+      for (const side of ["left", "right"]) $("arm-" + side).classList.toggle("on", s.selected === side || s.selected === "both");
+    }
+    if (s.tool) $("tool").textContent = `L ${s.tool.left.join(", ")}\nR ${s.tool.right.join(", ")}`;
+    if (s.contact_preview?.request === previewRequest && previewRequest) {
+      const result = s.contact_preview;
+      previewRequest = null;
+      contactPlan = result.error ? null : result;
+      contactNote = result.error || "";
+    }
+    if (s.moving !== undefined) moving = s.moving;
+    if (s.rotation_frames && !framesEnabled) {
+      framesEnabled = true;
+      for (const panel of panels) panel.setFrame("wrist");
+    }
+    if (s.primitive !== undefined) {
+      lastActionId = s.primitive?.id;
+      showPrimitive(s.primitive);
+    }
+    if (["loading","restarting","continuing","finished","load_error"].includes(s.state)) staged = {};
+    if (s.history !== undefined) $("history").textContent = s.history.slice().reverse().map(
+      h => `#${h.id} t=${h.start}–${h.end}s ${h.state}: ${h.call}\n   ${h.result}`).join("\n");
     if (s.gripper) $("gripper").textContent = `L ${s.gripper.left}, R ${s.gripper.right}`;
-    if (s.instruction !== undefined) $("instruction").textContent = s.instruction;
-    if (s.state === "waiting") $("state").textContent = "press Enter to start";
-    if (s.state === "finished") $("state").textContent = "episode over: restart or continue";
+    if (s.instruction !== undefined) {
+      const chess = s.selection?.domain === "sports" && s.selection.task === "A1";
+      const hint = chess && !["loading","load_error"].includes(s.state)
+        ? "BLACK moves first automatically. Wait for the clock handoff. " : "";
+      if ($("instruction").textContent !== hint + s.instruction) {
+        $("instruction").textContent = hint + s.instruction;
+        $("instruction").scrollTop = 0;
+      }
+    }
+    if (s.state === "waiting") $("state").textContent = "Ready to start";
+    if (s.state === "finished") {
+      const r = s.result;
+      $("state").textContent = r?.attempt
+        ? `Attempt ${r.attempt} · ${r.joint_success ? "Passed" : "Failed"}`
+        : (current ? "Episode over" : "Restart or continue");
+    }
+    if (s.state === "load_error") $("state").textContent = "Load failed · choose another task";
+    if (s.state === "loading") $("state").textContent = "Loading scene…";
     if (s.state === "restarting") $("state").textContent = "restarting…";
     if (s.state === "continuing") $("state").textContent = "loading the next episode…";
     if (s.state !== undefined) {
       const over = s.state === "finished";
-      $("again").hidden = $("continue").hidden = !over;
-      $("restart").hidden = over;
+      $("again").hidden = !over;
+      $("continue").hidden = !over || Boolean(current);
+      $("start").hidden = s.state !== "waiting" && s.state !== "frozen";
+      $("start").textContent = s.state === "frozen" ? "Resume" : "Start";
+      $("give-up").hidden = !["running", "stepping"].includes(s.state);
+      if (s.state === "restarting" || s.state === "continuing") setTarget(null);
     }
-    if (s.result === null) $("result").textContent = "–";
+    updateGame();
+    if (s.state) {
+      ready = ["waiting","running","stepping","frozen"].includes(s.state);
+      busy = s.busy ?? ["queued","running"].includes(s.primitive?.state);
+      watching = !!s.watching;
+      progress = s.progress || "";
+      assistReady = s.assist_version === 1;
+      retry = ready ? s.retry : null;
+      if (!ready || (!busy && queuedCue && s.primitive?.id !== queuedCue.id)) clearCue();
+      updateAssist();
+    }
+    if (s.result === null) $("result").textContent = "";
     if (s.result) {
       const r = s.result;
       $("result").textContent = `${r.task_id} ${r.difficulty} seed ${r.seed}: physical ${r.task_success}, ` +
@@ -158,18 +879,823 @@
     }
   }
 
-  function restart() {
-    if (confirm("Restart this episode from the beginning? This attempt is discarded.")) send({command: "restart"});
+  // ---------------------------------------------------------------- primitives
+  const cameraLabels = {head:"Head", left_wrist:"Left wrist", right_wrist:"Right wrist"};
+  let target = null, pivot = null, pendingPixel = null, pickRequest = 0;
+  let cue = null, pickingCue = false, queuedCue = false, retry = null;
+  let lastActionId;
+  let busy = false, ready = false, watching = false;
+  let progress = "", assistReady = false;
+  // Camera intrinsics are normalized to the image rectangle, independent of CSS zoom.
+  let geometry = null, planePixel = null, dragPixel = null;
+  const plus = (p,d) => p.map((x,i) => x+d[i]);
+  const minus = (p,q) => p.map((x,i) => x-q[i]);
+  const dot = (r,v) => v.reduce((a,x,i) => a+x*r[i],0);
+  const rotateVector = (r,v) => r.slice(0,3).map(row => dot(row,v));
+  function onPlane(pixel, z) {
+    if (!pixel?.lens) return null;
+    const {pose,lens:[fx,fy,cx,cy]} = pixel.lens;
+    const ray = rotateVector(pose,[(pixel.u/1000-cx)/fx,(pixel.v/1000-cy)/fy,1]);
+    if (Math.abs(ray[2]) < 1e-6) return null;
+    const t = (z-pose[2][3])/ray[2];
+    return t > 0 && t <= 10 ? ray.map((v,i) => pose[i][3]+t*v) : null;
   }
+  function project(p, cameraModel=geometry.cameras.head) {
+    const {pose,lens:[fx,fy,cx,cy]} = cameraModel;
+    const relative = p.map((x,i) => x-pose[i][3]);
+    const [x,y,z] = [0,1,2].map(i => dot(pose.map(row => row[i]),relative));
+    return z > 0.005 ? [(cx+fx*x/z)*640,(cy+fy*y/z)*480] : null;
+  }
+  function drawPath(side, tool, goal, wrist) {
+    const layer = $(side+"-path");
+    const a = tool && project(tool.position), b = goal && project(goal);
+    let markup = "";
+    if (a && (b || wrist)) {
+      const [x,y] = a;
+      if (wrist) {
+        for (const [i,color] of ["#ff7e7e","#80eb99","#72baff"].entries()) {
+          const tip = project(plus(tool.position,rotateVector(tool.rotation,vector(i,.05))));
+          if (!tip) continue;
+          markup += `<path d="M${x} ${y} L${tip.join(" ")}" stroke="${color}" stroke-width="2.5"/>
+            <text x="${tip[0]}" y="${tip[1]}" fill="${color}" stroke="#101720" stroke-width="3"
+             paint-order="stroke" font-size="14" font-weight="bold">${"XYZ"[i]}</text>`;
+        }
+      }
+      if (b) {
+        const angle = Math.atan2(b[1]-y,b[0]-x)*180/Math.PI;
+        markup += `<path d="M${x} ${y} L${b.join(" ")}" stroke="#071620" stroke-width="5"/>
+          <path d="M${x} ${y} L${b.join(" ")}" stroke="currentColor" stroke-width="3" stroke-dasharray="6 3"/>
+          <path transform="translate(${b.join(" ")}) rotate(${angle})" d="M0 0 L-12 -6 L-12 6Z" fill="currentColor" stroke="#071620"/>`;
+      }
+      markup += `<circle cx="${x}" cy="${y}" r="5" fill="#0e1720" stroke="currentColor" stroke-width="3"/>`;
+    }
+    if (layer.preview !== markup) { layer.innerHTML = markup; layer.preview = markup; }
+  }
+  const axes = ["roll", "pitch", "yaw"];
+  const panels = [];
+  let framesEnabled = false, moving = null, paired = false, staged = {};
+  function gameMode(enabled) {
+    if (twoPoint()) { planner.value = singlePlanner; setTarget(null); }
+    if (enabled && !busy) clearCue();
+    $("game-panel").hidden = !enabled;
+    $("paths").style.display = enabled ? "" : "none";
+    $("primitive-panel").hidden = enabled;
+    updateAssist();
+    if (!target && !pendingPixel) displayTarget(null);
+    staged = {};
+    updateGame();
+  }
+  button("game-mode", () => gameMode(true));
+  button("primitive-mode", () => gameMode(false));
+  button("game-stop", () => {
+    staged = {};
+    send({command:"stop"});
+    updateGame();
+  });
+  button("pair", () => {
+    paired = !paired;
+    staged = {};
+    $("pair").classList.toggle("on", paired);
+    $("pair").setAttribute("aria-pressed", paired);
+    updateGame();
+  });
+  button("run-pair", () => {
+    send({command:"game", moves:{left:staged.left.move, right:staged.right.move}});
+    staged = {};
+    updateGame();
+  });
+
+  function updateGame() {
+    if ($("game-panel").hidden) return;
+    const active = moving || [];
+    const legacyBusy = !active.length && $("prim-state").matches(".queued,.running");
+    const available = $("state").matches(".running,.waiting,.frozen,.stepping") && !legacyBusy && moving !== null;
+    for (const panel of panels) panel.refresh(available, active.includes(panel.side));
+    $("run-pair").disabled = !available || !!active.length || !staged.left || !staged.right;
+    $("two-point-start").disabled = $("primitive-mode").disabled = !!active.length;
+    const hint = !moving ? "Waiting for dual-arm server…" :
+      legacyBusy ? "Finish the current action first." :
+      $("state").matches(".finished") ? "Restart to move." :
+      active.length && $("state").matches(".waiting,.frozen") ? "Queued · Press Start to move." :
+      panels.some(panel => panel.needsTarget()) ? "Target rotation · Click any camera." :
+      paired ? "Stage one per arm · Run both." :
+      panels.some(p => p.plane()) ? "Drag in a view · Move XY keeps Z." :
+      $("state").matches(".waiting,.frozen") ? "Press Start to execute moves." :
+      "Arrows preview moves · Pair to sync.";
+    if ($("game-hint").textContent !== hint) $("game-hint").textContent = hint;
+  }
+  const vector = (axis, amount) => [0,1,2].map(i => i === axis ? amount : 0);
+  function createPanel(side, label) {
+    const section = document.createElement("section");
+    section.setAttribute("aria-label", label);
+    const key = (id, text, cls="") => `<button id="${side}-${id}" class="${cls}">${text}</button>`;
+    const select = (id, title, values, initial) =>
+      `<select id="${side}-${id}" aria-label="${label} ${title}">${values.map(n =>
+        `<option value="${n/100}" ${n===initial ? "selected" : ""}>${n} cm</option>`).join("")}</select>`;
+    section.innerHTML = `
+      <div class="row step-row"><strong>${label}</strong>
+        <select class="end" id="${side}-speed" aria-label="${label} translation speed" title="Translation speed">
+          <option value=".06">Fine</option><option value=".25" selected>Normal</option><option value=".4">Fast</option>
+        </select><small>Step</small>${select("step","step",[0.5,1,3,5,10],1)}</div>
+      <div class="actions modes" role="group" aria-label="${label} translation">
+        <small>Move</small>${key("point","Point")}${key("plane","Plane")}${key("lift","Height")}${key("local","Wrist")}
+      </div>
+      <div class="adjust" id="${side}-jog">
+        <div class="actions">${["x","y","z"].map(a => key(a+"-minus",a.toUpperCase()+" −")).join("")}</div>
+        <div class="actions">${["x","y","z"].map(a => key(a+"-plus",a.toUpperCase()+" +")).join("")}</div>
+      </div>
+      <div class="adjust" id="${side}-vertical" hidden>
+        <input type="range" id="${side}-dz" aria-label="${label} vertical offset in millimetres" min="-150" max="150" step="1" value="10">
+        <div class="actions">${[-30,-10,0,10,30,120].map(n=>key("lift"+n,(n>0?"+":"")+n)).join("")}</div>
+      </div>
+      <div class="row">${key("move","Move here","execute")}<small class="end" id="${side}-context">Above</small>
+        ${select("height","height above selected point",[0,1,3,5,10,15],0)}</div>
+      <div class="row delta"><span id="${side}-delta"></span><output id="${side}-state"></output></div>
+      <div class="actions frames" role="group" aria-label="${label} rotation frame">
+        <small>Turn</small>${key("world","World")}${key("wrist","Wrist")}${key("target","Target")}
+      </div>
+      <div class="actions">${key("roll","Roll · X")}${key("pitch","Pitch · Y")}${key("yaw","Yaw · Z")}</div>
+      <div class="rotation">
+        <div id="${side}-dial" class="dial" tabindex="0" role="slider" aria-label="${label} angle in degrees"
+          aria-valuemin="-180" aria-valuemax="180"><div id="${side}-needle" class="needle"></div><span id="${side}-degrees"></span></div>
+        <div class="presets">${[15,45,90].map(n => key("minus"+n,"−"+n+"°")+key("plus"+n,"+"+n+"°")).join("")}</div>
+      </div>
+      <div class="actions">${key("rotate","Rotate","execute")}${key("stop","Stop","stop")}</div>
+      <div class="actions">${key("open","Open")}${key("close","Close")}</div>`;
+    $("console").append(section);
+    const get = id => $(side+"-"+id);
+    const bind = (id, action) => button(side+"-"+id, action);
+    const value = id => number(side+"-"+id);
+    let rotationAxis = 2, degrees = 15, frame = "world";
+    let mode = "point", hover = null;
+    const modes = {
+      point:"Click a visible surface. Above adds world Z.",
+      plane:"Click or drag in any view to move horizontally at the current tool height.",
+      lift:"Set a relative vertical distance in mm, then press Move Z.",
+      local:"Step in the gripper frame. Z+ advances along the fingers."
+    };
+    function changeMode(next) {
+      mode = next;
+      hover = null;
+      for (const id of Object.keys(modes)) {
+        get(id).classList.toggle("on", id===mode);
+        get(id).setAttribute("aria-pressed", id===mode);
+      }
+      get("vertical").hidden = mode !== "lift";
+      get("jog").hidden = mode === "lift";
+      get("height").hidden = mode !== "point";
+      get("step").disabled = mode === "lift";
+      get("context").textContent = {point:"Above",plane:"Z locked",lift:"Relative · mm",local:"Z+ along fingers"}[mode];
+      get("move").textContent = {point:"Move here",plane:"Move XY",lift:"Move Z",local:"Advance Z+"}[mode];
+      get("move").title = modes[mode];
+      for (const a of ["x","y","z"]) for (const sign of ["plus","minus"]) {
+        const b = get(a+"-"+sign);
+        b.hidden = mode==="plane" && a==="z";
+        b.textContent = (mode==="local" ? "W" : "") + a.toUpperCase() + (sign==="plus" ? " +" : " −");
+        b.title = (mode==="local" ? "Wrist " : "World ") + b.textContent;
+      }
+      if (panels.length===2) updateGame();
+    }
+    for (const id of Object.keys(modes)) {
+      get(id).title = modes[id];
+      bind(id, () => changeMode(id));
+    }
+    get("height").onchange = get("step").onchange = updateGame;
+    get("dz").oninput = updateGame;
+    for (const n of [-30,-10,0,10,30,120]) bind("lift"+n, () => {
+      get("dz").value = n;
+      updateGame();
+    });
+    function jog(i,sign) {
+      const args = {by:vector(i,sign*value("step"))};
+      if (mode==="local") args.frame = "wrist";
+      return {name:"move_by",args};
+    }
+    function chosenMove(tool) {
+      if (mode==="lift") return {name:"move_by",args:{by:[0,0,value("dz")/1000]}};
+      if (mode==="local") return jog(2,1);
+      if (mode==="plane") {
+        const p = tool && onPlane(dragPixel || planePixel,tool.position[2]);
+        return p && {name:"plane",args:{xy:p.slice(0,2)}};
+      }
+      return target && {name:"move",args:{to:{xyz:target.xyz},height:value("height")}};
+    }
+    function endpoint(tool,move) {
+      if (!move || !tool) return null;
+      const a = move.args;
+      if (move.name==="move") return plus(a.to.xyz,[0,0,a.height]);
+      if (move.name==="plane") return [...a.xy,tool.position[2]];
+      if (move.name==="move_by") return plus(tool.position,a.frame==="wrist" ? rotateVector(tool.rotation,a.by) : a.by);
+      return null;
+    }
+    const frames = {
+      world:"World axis through the tool point",
+      wrist:"Local gripper axis through the tool point. Z runs along the fingers",
+      target:"World axis through the selected 3D point. The tool follows an arc"
+    };
+    const needsTarget = () => frame === "target" && !target;
+    function setFrame(next) {
+      frame = next;
+      for (const id of Object.keys(frames)) {
+        get(id).disabled = !framesEnabled && id !== "world";
+        get(id).classList.toggle("on", id === frame);
+        get(id).setAttribute("aria-pressed", id === frame);
+      }
+      get("yaw").textContent = frame === "wrist" ? "Spin · Z" : "Yaw · Z";
+      renderDial(degrees);
+    }
+    for (const id of Object.keys(frames)) {
+      get(id).title = frames[id];
+      bind(id, () => setFrame(id));
+    }
+    const dial = get("dial");
+    get("height").title = "0 cm targets the visible surface. Positive offsets raise the tool along world Z.";
+    get("state").title = "Gap is the measured finger opening. It does not confirm a grasp.";
+    function submit(name, args, text) {
+      const move = {name, args};
+      if (["move","move_by","plane"].includes(name) && value("speed") !== .25) move.speed = value("speed");
+      if (paired) {
+        staged[side] = {move, text};
+        updateGame();
+      } else send({command:"game", moves:{[side]:move}});
+    }
+    const controls = ["open","close"];
+    for (const [i, axis] of ["x","y","z"].entries()) {
+      for (const sign of [-1,1]) {
+        const id = axis + (sign > 0 ? "-plus" : "-minus");
+        controls.push(id);
+        get(id).onpointerenter = () => { hover = [i,sign]; updateGame(); };
+        get(id).onpointerleave = () => { hover = null; updateGame(); };
+        bind(id, () => submit("move_by", jog(i,sign).args, get(id).textContent));
+      }
+      bind(axes[i], () => { rotationAxis = i; renderDial(degrees); });
+    }
+    bind("move", () => {
+      const move = chosenMove(geometry?.tools[side]);
+      if (move) submit(move.name,move.args,get(mode).textContent);
+    });
+    bind("rotate", () => {
+      if (needsTarget()) return;
+      const hinge = {axis:vector(rotationAxis,1)};
+      if (frame === "target") hinge.pivot = {xyz:[...target.xyz]};
+      const args = {hinge, angle:degrees*Math.PI/180};
+      if (frame !== "world") args.frame = frame;
+      submit("turn", args, get(frame).textContent+" "+"XYZ"[rotationAxis]+" "+degrees+"°");
+    });
+    for (const name of ["open","close"]) bind(name, () => submit(name, {}, name));
+    bind("stop", () => {
+      delete staged[side];
+      send({command:"stop", value:side});
+      updateGame();
+    });
+    function renderDial(angle) {
+      degrees = Math.max(-180, Math.min(180, Math.round(angle)));
+      const label = (degrees > 0 ? "+" : "") + degrees + "°";
+      get("degrees").textContent = label;
+      get("needle").style.transform = "rotate(" + degrees + "deg)";
+      dial.setAttribute("aria-valuenow", degrees);
+      get("rotate").textContent = "Rotate " + label;
+      const axis = "XYZ"[rotationAxis];
+      dial.title = get("rotate").title = frames[frame] + ". Viewed from +" + axis +
+        ", positive is counterclockwise and negative is clockwise.";
+      axes.forEach((id,i) => {
+        get(id).classList.toggle("on", i === rotationAxis);
+        get(id).setAttribute("aria-pressed", i === rotationAxis);
+      });
+      if (panels.length === 2) updateGame();
+    }
+    for (const n of [15,45,90]) {
+      bind("minus"+n, () => renderDial(-n));
+      bind("plus"+n, () => renderDial(n));
+    }
+    function aimDial(e) {
+      const rect = dial.getBoundingClientRect();
+      const x = e.clientX - rect.left - rect.width/2, y = e.clientY - rect.top - rect.height/2;
+      if (Math.hypot(x,y) > rect.width * .12) renderDial(Math.atan2(x,-y)*180/Math.PI);
+    }
+    dial.onpointerdown = e => {
+      if (!e.isPrimary || e.button !== 0) return;
+      dial.setPointerCapture(e.pointerId);
+      aimDial(e);
+    };
+    dial.onpointermove = e => { if (dial.hasPointerCapture(e.pointerId)) aimDial(e); };
+    dial.onkeydown = e => {
+      const delta = {ArrowUp:1, ArrowRight:1, ArrowLeft:-1, ArrowDown:-1}[e.key];
+      if (delta) { e.preventDefault(); renderDial(degrees + delta); }
+    };
+    setFrame("world");
+
+    changeMode("point");
+    return {side, setFrame, needsTarget, plane:()=>mode==="plane", refresh(available, busy) {
+      const disabled = !available || busy;
+      for (const id of controls) get(id).disabled = disabled;
+      get("rotate").disabled = disabled || !degrees || needsTarget();
+      const tool = geometry?.tools[side];
+      for (const id of ["plane","local","speed"]) get(id).disabled = !tool;
+      const choice = chosenMove(tool);
+      get("move").disabled = disabled || !choice || (mode==="lift" && !value("dz")) || (mode==="local" && !tool);
+      const preview = busy ? null : staged[side]?.move || (hover ? jog(...hover) : choice);
+      if (mode==="lift") {
+        const label = "Move Z "+value("dz")+" mm";
+        if (get("move").textContent !== label) get("move").textContent = label;
+      }
+      const goal = endpoint(tool,preview);
+      drawPath(side,tool,goal,mode==="local");
+      const delta = goal ? minus(goal,tool.position).map(n=>Math.round(1000*n)) : null;
+      const note = delta ? "Δ XYZ "+delta.join(" / ")+" mm" :
+        mode==="plane" && planePixel && !choice ? "No intersection · retry" :
+        mode==="plane" ? "Drag to aim" : mode==="point" ? "Click any view" : "";
+      if (get("delta").textContent !== note) get("delta").textContent = note;
+      get("delta").title = "Geometric preview only. Reach and clearance are checked on execution.";
+      const text = busy ? ($("state").matches(".waiting,.frozen") ? "Queued" : "Moving") :
+        staged[side]?.text || (tool ? "Gap "+Math.round(tool.width*1000)+" mm" : "");
+      if (get("state").textContent !== text) get("state").textContent = text;
+    }};
+  }
+  panels.push(createPanel("left","Left arm"), createPanel("right","Right arm"));
+
+  const planner = $("grasp-planner");
+  const twoPoint = () => $("game-panel").hidden && planner.value.startsWith("two_");
+  let contacts = [], contactPlan = null, previewRequest = null, contactNote = "";
+  function invalidateContacts() {
+    contactPlan = previewRequest = null;
+    contactNote = "";
+  }
+  function drawContacts() {
+    for (const name in cameraLabels) {
+      const img = $("cam-"+name), model = img.geometry?.cameras?.[name];
+      let layer = img.parentElement.querySelector(".contacts");
+      if (!layer) {
+        img.insertAdjacentHTML("afterend", '<svg class="contacts" viewBox="0 0 640 480" aria-hidden="true"></svg>');
+        layer = img.parentElement.querySelector(".contacts");
+      }
+      let svg = "";
+      if (twoPoint() && model && contacts.length) {
+        const projectHere = p => project(p,model);
+        const line = (a,b,color) => a && b ? `<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="${color}" stroke-width="3"/>` : "";
+        const points = contacts.map(c=>projectHere(c.xyz));
+        svg += line(points[0],points[1],"#fff");
+        if (contactPlan) {
+          const {center,pre,opening,rotation} = contactPlan;
+          const mid = projectHere(center);
+          svg += line(projectHere(pre),mid,"#ffc857");
+          const jaws = [-1,1].map(sign => {
+            const tip = plus(center,rotateVector(rotation,[0,sign*opening/2,0]));
+            const root = plus(tip,rotateVector(rotation,[0,0,-.055]));
+            svg += line(projectHere(root),projectHere(tip),"#53ffbd");
+            return projectHere(root);
+          });
+          svg += line(...jaws,"#53ffbd");
+          if (mid) svg += `<circle cx="${mid[0]}" cy="${mid[1]}" r="5" fill="#53ffbd"/>`;
+        }
+        points.forEach((p,i) => {
+          if (p) svg += `<g transform="translate(${p.join(" ")})"><circle r="6" fill="${i?"#58bfff":"#ff6060"}" stroke="white"/><text x="8" y="-7" fill="white" stroke="#111" stroke-width="3" paint-order="stroke" font-size="18">${i?"B":"A"}</text></g>`;
+        });
+      }
+      if (layer.markup !== svg) { layer.innerHTML = svg; layer.markup = svg; }
+    }
+  }
+  function contactError(message) {
+    if (message.startsWith("Top edges differ")) return "The points differ in height by more than 15 mm. Undo B and pick just inside the opposite edge of the same top surface.";
+    if (message.startsWith("No feasible")) return "No reachable pose for this arm. Try the other arm, use Angled (6D), or pick new points.";
+    if (message.startsWith("No surface")) return "Depth is unclear here. Click slightly farther inside the object.";
+    if (message.startsWith("Contacts expired")) return "These points expired. Start over and pick both again.";
+    return message;
+  }
+  let preferWrist = true;
+  function updateContactView() {
+    const wrist = $("arm").textContent + "_wrist";
+    const image = $("cam-" + wrist);
+    const available = !!(image?.naturalWidth && image.geometry?.cameras?.[wrist]);
+    const focus = twoPoint() && available && preferWrist;
+    for (const name in cameraLabels) {
+      const box = $("cam-"+name).parentElement;
+      box.classList.toggle("large", name === (focus ? wrist : "head"));
+      box.classList.toggle("wrist-focus", focus && name === wrist);
+    }
+    const toggle = $("contact-view");
+    toggle.hidden = !available;
+    const label = focus ? "Enlarge head view" : "Enlarge wrist view";
+    if (toggle.textContent !== label) toggle.textContent = label;
+  }
+  button("contact-view", () => {
+    preferWrist = !preferWrist;
+    updateContactView();
+  });
+  function updateContacts(can) {
+    const enabled = twoPoint();
+    const active = enabled ? "two-point-start" : $("game-panel").hidden ? "primitive-mode" : "game-mode";
+    for (const id of ["game-mode","primitive-mode","two-point-start"]) {
+      $(id).classList.toggle("on", id === active);
+      $(id).setAttribute("aria-pressed", String(id === active));
+      $(id).disabled = busy || !!moving?.length;
+    }
+    $("contact-panel").hidden = !enabled;
+    if (!enabled) preferWrist = true;
+    updateContactView();
+    planner.disabled = busy;
+    $("planner-label").textContent = enabled ? "Approach" : "Grasp planner";
+    for (const opt of planner.options) opt.hidden = opt.value.startsWith("two_") !== enabled;
+    planner.title = enabled ? "Top-down uses the selected depth. Angled searches around the line between the two contacts." :
+      "Hybrid uses Original if no model grasp is available.";
+    drawContacts();
+    $("primitive-panel").classList.toggle("contacts-active", enabled);
+    const grasp = document.querySelector('[data-prim="grasp"]');
+    if (!enabled) grasp.textContent = "Grasp";
+    const action = !enabled ? "Click to target" : contacts.length === 2 ? "Review A and B" : contacts.length ? "Pick B" : "Pick A";
+    for (const name in cameraLabels) {
+      const label = $("cam-"+name).parentElement.querySelector("span");
+      const text = cameraLabels[name]+" · "+action;
+      if (label.textContent !== text) label.textContent = text;
+    }
+    if (!enabled) return;
+    const top = planner.value === "two_top";
+    $("depth-label").hidden = !top;
+    $("contact-preview").disabled = !can || pickingCue || !!pendingPixel || contacts.length !== 2 || !!previewRequest;
+    const one = ["left","right"].includes($("arm").textContent);
+    $("contact-preview").disabled ||= !one;
+    $("contact-reset").disabled = busy || (!contacts.length && !pendingPixel);
+    $("contact-undo").disabled = busy || !contacts.length || !!pendingPixel;
+    $("contact-depth").disabled = busy;
+    const p = contactPlan;
+    grasp.disabled = !can || pickingCue || !p || !one;
+    const paused = $("state").matches(".waiting,.frozen");
+    const launch = $("state").matches(".frozen") ? "Resume" : "Start";
+    grasp.textContent = busy ? (paused ? "Grasp queued" : "In progress") :
+      paused ? "Queue grasp" : "Execute grasp";
+    const step = busy || p ? 3 : contacts.length;
+    [...$("contact-steps").children].forEach((el,i) => {
+      el.className = i < step ? "done" : i === step ? "next" : "";
+      if (i === step) el.setAttribute("aria-current","step");
+      else el.removeAttribute("aria-current");
+    });
+    $("contact-metrics").hidden = !p;
+    if (p) {
+      for (const key of ["width","opening","miss"]) {
+        $((key === "width" ? "span" : key)+"-value").textContent = (1000*p[key]).toFixed(1)+" mm";
+      }
+      $("rotation-value").textContent = p.angle+"°";
+    }
+    const status = $("contact-status");
+    status.classList.toggle("error", !!contactNote);
+    const hint = !ready ? "Wait for the scene to load or start a new attempt." :
+      busy ? (paused ? `Press ${launch} to run the queued action, or Stop to cancel.` : "Action in progress. Press Stop to interrupt it.") :
+      !one ? "Choose the left or right arm first." : contactError(contactNote) || (pendingPixel ? "Reading depth…" :
+      previewRequest ? "Checking the approach and grip. Previewing does not move the arm." :
+      p ? `The ${p.arm} arm can reach this pose. Check the green gripper and yellow path for obstacles. ${paused ? "Queue the grasp, then press "+launch+"." : "Execute when ready."}` :
+      contacts.length === 2 ? "Preview again to check this pose. If the object moved, start over." :
+      top ? (contacts.length ? "Pick B just inside the opposite edge of the same top face. The preview will appear automatically." : "Pick A just inside the top edge where one finger should close.") :
+      contacts.length ? "Pick B on the opposite contact surface. Use a wrist view if needed. The preview will appear automatically." : "Pick A where one finger should touch the object. The grip will be centered between A and B.");
+    if (status.textContent !== hint) status.textContent = hint;
+  }
+  let singlePlanner = planner.value;
+  planner.onchange = () => {
+    if (twoPoint()) clearCue();
+    else singlePlanner = planner.value;
+    if (twoPoint() || contacts.length || pendingPixel?.contact) setTarget(null);
+    else updateAssist();
+  };
+  button("two-point-start", () => {
+    if (twoPoint()) return;
+    gameMode(false);
+    planner.value = "two_top";
+    planner.onchange();
+  });
+  button("contact-undo", () => {
+    contacts.pop();
+    invalidateContacts();
+    displayTarget(null, contacts.length ? "Pick B again" : "Pick A");
+  });
+  $("contact-depth").oninput = () => { invalidateContacts(); updateAssist(); };
+  button("contact-reset", () => setTarget(null));
+  button("contact-preview", () => {
+    const top = planner.value === "two_top";
+    if (top && !$("contact-depth").reportValidity()) return;
+    invalidateContacts();
+    previewRequest = Date.now()+"-"+Math.random();
+    send({command:"preview_contacts", request:previewRequest, mode:planner.value,
+      picks:contacts.map(c=>c.pick), depth:top ? number("contact-depth")/1000 : 0});
+    updateAssist();
+  });
+  function setTarget(point, savedPivot = null) {
+    if (!point || twoPoint()) {
+      invalidateContacts();
+      if (!point || contacts.length === 2) contacts = [];
+    }
+    if (point && twoPoint()) point.contact = true;
+    pickRequest++;
+    pendingPixel = point;
+    planePixel = point;
+    dragPixel = null;
+    if (!point) {
+      pivot = savedPivot;
+      for (const side of ["left","right"]) {
+        const move = staged[side]?.move;
+        if (["move","plane"].includes(move?.name) || move?.args.frame === "target") delete staged[side];
+      }
+      return displayTarget(null);
+    }
+    displayTarget(null, "Locating…");
+    send({command:"locate", request:pickRequest, camera:point.camera, frame:point.frame, u:point.u, v:point.v, smart:!point.contact, contact:!!point.contact});
+  }
+  function displayTarget(point, message) {
+    target = point;
+    $("turn-pivot").textContent = pivot ? "Clear pivot" : "Set pivot";
+    $("turn-pivot").setAttribute("aria-pressed", String(!!pivot));
+    updateGame();
+    const marker = $("marker");
+    const aim = point || (panels.some(p=>p.plane()) && planePixel);
+    marker.hidden = !aim;
+    if (aim) {
+      $("cam-"+aim.camera).parentElement.append(marker);
+      marker.style.left = aim.u / 10 + "%";
+      marker.style.top = aim.v / 10 + "%";
+    }
+    $("target").textContent = point
+      ? cameraLabels[point.camera]+" · u "+point.u+", v "+point.v
+      : message || (pivot && $("game-panel").hidden ? "Pivot set · Select a handle" : "Click any view");
+    $("target").title = point ? "Locked to the clicked frame. Select again if the object moves." : "";
+    updateAssist();
+  }
+  function showPrimitive(p) {
+    $("prim-state").textContent = p ? `#${p.id} ${p.state}` : "–";
+    $("prim-state").className = p ? p.state : "";
+    $("prim-call").textContent = p ? p.call : "";
+    $("prim-result").textContent = p && p.result ? p.result : "";
+  }
+  function number(id) { const x = parseFloat($(id).value); return Number.isFinite(x) ? x : 0; }
+  $("practice-rate").onchange = e => send({command:"practice_rate", value:Number(e.target.value)});
+  // Swing is a Turn with a user-selected hinge. Ordinary Turn ignores the saved pivot.
+  button("turn-pivot", () => {
+    if (pivot) {
+      pivot = null;
+      displayTarget(target);
+    } else if (target) {
+      setTarget(null, target.xyz);
+    }
+  });
+  button("swing", () => {
+    if (pivot && target) primitive("turn", "target", pivot);
+  });
+  function primitive(name, ref, hingePoint=null) {
+    const args = {};
+    const approach = $("approach").value;
+    if (approach && ["move", "grasp", "press", "push", "pull", "turn"].includes(name)) args.approach = approach;
+    if (["move_by", "push", "pull"].includes(name)) args.by = [number("dx"), number("dy"), number("dz")];
+    if (name === "move_by" && $("guard").checked) args.guard = true;
+    if (name === "grasp" && !$("lift-after-grasp").checked) args.lift = 0;
+    if (name === "turn") {
+      args.angle = number("angle") * Math.PI / 180;
+      const axis = $("turn-axis").value;
+      if (axis || hingePoint) {
+        args.hinge = {axis:vector(axis ? Number(axis) : 2, 1)};
+        if (hingePoint) {
+          args.hinge.pivot = {xyz:hingePoint};
+          args.approach = approach || "top";
+        }
+      }
+    }
+    if (name === "place") args.mode = $("mode").value;
+    if (name === "wait" && !cue) args.seconds = number("seconds");
+    const extra = twoPoint() ? "" : $("extra").value.trim();
+    if (extra) {
+      try { Object.assign(args, JSON.parse(extra)); }
+      catch (error) { return showPrimitive({id: "–", state: "refused", call: name, result: "extra args are not JSON: " + error.message}); }
+    }
+    if (ref && target && !(ref in args)) args[ref] = lockedPoint(name, args);
+    submit(name, args);
+  }
+
+  function smartPoint(approach) {
+    return $("smart").checked && (!approach || approach === "top") && target?.upper;
+  }
+  function lockedPoint(name, args, hover=false) {
+    const upper = smartPoint(args.approach);
+    if ((name === "press" || hover) && upper) return {xyz:upper.xyz};
+    const into = name === "place" && args.mode === "into";
+    return {xyz:into && target.into ? target.into : target.xyz};
+  }
+
+  function showReview(review) {
+    $("review-grip").hidden = !review;
+    $("review-scene").hidden = !review?.scene_after;
+    for (const key of ["before","after"]) {
+      const img = $("scene-"+key);
+      if (review?.["scene_"+key]) img.src = "data:image/jpeg;base64," + review["scene_"+key];
+      else img.removeAttribute("src");
+    }
+    if (!review) {
+      $("grip-review").hidePopover();
+      for (const id of ["before-lift","after-lift"]) $(id).removeAttribute("src");
+      return;
+    }
+    const turn = review.kind === "turn";
+    $("review-grip").textContent = turn ? "Compare turn" : "Compare wrist";
+    $("review-arm").textContent = (turn ? "Last turn · " : "Last grasp · ") + review.side + " wrist";
+    $("review-stage").textContent = turn ? "Before release" : "After lifting";
+    $("review-tip").textContent = review.hint;
+    $("before-lift").src = "data:image/jpeg;base64," + review.before;
+    $("after-lift").src = "data:image/jpeg;base64," + review.after;
+  }
+  function clearCue() {
+    cue = null;
+    pickingCue = queuedCue = false;
+    $("repeat").value = "1";
+    updateAssist();
+  }
+  function resetAssist() {
+    retry = null;
+    progress = "";
+    ready = watching = busy = false;
+    clearCue();
+    showReview(null);
+    for (const id of ["timeout","stroke","pour-angle","repeat"]) $(id).value = $(id).defaultValue;
+    $("signal-mode").value = "change";
+    $("smart").checked = true;
+    for (const id of ["clearance","hover-grip","pour-axis"])
+      $(id).selectedIndex = Math.max(0,[...$(id).options].findIndex(opt=>opt.defaultSelected));
+  }
+  function updateAssist() {
+    const can = ready && !busy && !moving?.length;
+    const upper = $("game-panel").hidden && smartPoint($("approach").value);
+    const dot = $("upper-marker");
+    dot.hidden = !upper;
+    $("smart-label").classList.toggle("active", !!upper);
+    if (upper) {
+      dot.style.left = upper.u/10 + "%";
+      dot.style.top = upper.v/10 + "%";
+    }
+    $("repeat").disabled = !can || !cue;
+    $("smart").disabled = busy;
+    $("signal-mode").disabled = $("timeout").disabled = busy;
+    const mode = $("signal-mode").value;
+    const event = mode === "change" ? "a color change" : "a new " + mode + " light";
+    const marker = $("signal-marker");
+    marker.hidden = !cue;
+    if (cue) {
+      marker.style.left = cue.u/10 + "%";
+      marker.style.top = cue.v/10 + "%";
+    }
+    $("signal").textContent = pickingCue ? "Cancel pick" : cue ? "Clear signal" : "Pick signal";
+    $("signal").setAttribute("aria-pressed", String(!!cue || pickingCue));
+    $("signal").classList.toggle("on", !!cue || pickingCue);
+    $("signal").disabled = !can || !assistReady;
+    $("wait").textContent = cue ? "Wait only" : "Wait";
+    $("watch-status").textContent = [progress, watching ? "Watching · Stop to cancel" : ""].filter(Boolean).join(" · ");
+    $("cue-tip").classList.toggle("armed", !!cue || pickingCue || watching);
+    $("cue-tip").textContent = !assistReady ? "Waiting for compatible controls…" :
+      watching ? "Waiting for a fresh signal. The clock keeps running." :
+      pickingCue ? "Click the light in Head. Your action target stays locked." :
+      cue ? "Next action waits for " + event + ". Only Press repeats, once per new signal." :
+      upper ? "Teal marks the higher point for Hover and Press. Uncheck Smart Target to use red." :
+      "Hover first. Pick a light in Head, choose a color and set how many times to press.";
+    $("game-mode").disabled = busy;
+    for (const b of document.querySelectorAll("#primitive-panel button:not(#stop,#signal)")) {
+      b.disabled = !can || pickingCue || (b.dataset.needs === "target" && !target) ||
+        (!assistReady && (b.id === "hover" || b.dataset.prim === "press")) ||
+        (b.id === "swing" && !(pivot && target)) || (b.id === "turn-pivot" && !pivot && !target) ||
+        (!!cue && ["hover","open","close","turn-pivot"].includes(b.id)) ||
+        (!!pendingPixel && !!b.dataset.ref);
+    }
+    updateContacts(can);
+    $("contact-view").disabled = false;
+    const oneArm = ["left","right"].includes($("arm").textContent);
+    $("recovery").hidden = !retry || !$("game-panel").hidden || !ready;
+    if (retry) {
+      const aimed = ["object","target","to"].some(key=>retry.args[key]);
+      $("back-off").disabled = !can || !!cue || pickingCue || !oneArm;
+      $("retry").disabled = !can || pickingCue || !!pendingPixel || (aimed && !target) ||
+        (!!retry.args.arm && !oneArm);
+      $("retry").textContent = "Retry " + retry.name + (retry.args.when || cue ? " on cue" : "");
+      if (!cue && retry.assist?.repeat > 1) $("retry").textContent += " ×" + retry.assist.repeat;
+      $("retry-hint").textContent = aimed ? "Check wrist. Re-aim or change arm, then retry with the selected point." :
+        "Check the path. Retry repeats the motion from here.";
+    }
+  }
+  for (const id of ["smart","approach","signal-mode"]) $(id).addEventListener("change", updateAssist);
+  function submit(name, args, recovery=false, assist={}) {
+    if (busy || !ready || pickingCue) return;
+    if (cue) {
+      if (!$("timeout").reportValidity()) return;
+      assist.signal = $("signal-mode").value;
+      if (name === "press") {
+        if (!$("repeat").reportValidity()) return;
+        assist.repeat = number("repeat");
+      }
+      if (name === "wait") {
+        delete args.seconds;
+        delete args.until_t;
+        args.watch = cue;
+        args.timeout = number("timeout");
+      } else args.when = {...cue, timeout:number("timeout")};
+      queuedCue = {id:lastActionId};
+    }
+    const message = {command:"primitive",name,args,recovery,assist};
+    if (name === "grasp") {
+      message.planner = $("grasp-planner").value;
+      message.pick = target?.pick;
+      if (twoPoint()) {
+        if (!contactPlan) return;
+        message.preview = contactPlan.request;
+        args.object = {xyz:contactPlan.center};
+        delete args.approach;
+        invalidateContacts();
+        updateAssist();
+      }
+    }
+    send(message);
+  }
+  button("signal", () => {
+    if (cue || pickingCue) return clearCue();
+    pickingCue = true;
+    updateAssist();
+  });
+  button("hover", () => {
+    const approach = $("approach").value;
+    if (target) submit("move", {to:lockedPoint("move",{approach},true),height:number("clearance")/100,
+      gripper:$("hover-grip").value,approach:approach || "keep"},false,{hover:true});
+  });
+  button("quick", () => {
+    if ($("stroke").reportValidity()) submit("move_by", {by:[0,0,-number("stroke")/1000],
+      speed:0.45,guard:$("guard").checked});
+  });
+  for (const [id,sign] of [["pour-minus",-1],["pour-plus",1]]) button(id, () => {
+    if ($("pour-angle").reportValidity()) submit("turn", {
+      angle:sign * number("pour-angle") * Math.PI/180, hinge:{axis:vector(number("pour-axis"),1)}});
+  });
+  button("back-off", () => submit("move_by",{by:[0,0,.04],speed:.15},true));
+  button("retry", () => {
+    if (!retry) return;
+    const {name} = retry, args = {...retry.args};
+    if (args.arm) args.arm = $("arm").textContent;
+    if ($("approach").value && ["move","grasp","press","turn","push","pull"].includes(name))
+      args.approach = $("approach").value;
+    for (const ref of ["object","target","to"]) {
+      const hover = !!retry.assist?.hover;
+      if (args[ref] && target) args[ref] = lockedPoint(name,hover ? {approach:$("approach").value} : args,hover);
+    }
+    submit(name,args,false,{...retry.assist});
+  });
+
+  button("give-up", () => {
+    if (!confirm("Give up this attempt? It will be saved separately. You can try the same seed again.")) return;
+    held.clear();
+    sendKeys();
+    send({command: "restart"});
+  });
   function button(id, action) {
     $(id).addEventListener("click", e => { e.currentTarget.blur(); action(); });  // keep keys on the page
   }
-  button("restart", restart);
   button("again", () => send({command: "restart"}));
   button("continue", () => send({command: "continue"}));
+  button("start", () => send({command: "start"}));
+  button("stop", () => { clearCue(); send({command: "stop"}); });
+  button("open", () => send({command: "gripper", value: "open"}));
+  button("close", () => send({command: "gripper", value: "close"}));
+  button("clear-target", () => setTarget(null));
+  for (const b of document.querySelectorAll("button[data-arm]"))
+    b.addEventListener("click", e => { e.currentTarget.blur(); send({command: "arm", value: b.dataset.arm}); });
+  for (const b of document.querySelectorAll("button[data-prim]"))
+    b.addEventListener("click", e => { e.currentTarget.blur(); primitive(b.dataset.prim, b.dataset.ref); });
+  for (const camera of Object.keys(cameraLabels)) {
+    const img = $("cam-"+camera);
+    img.draggable = false;
+    function pixel(e) {
+      const box = img.getBoundingClientRect();
+      if (!box.width || !box.height || !img.naturalWidth) return null;
+      const clamp = x => Math.min(999, Math.max(0, Math.round(x)));
+      return {camera, frame:Number(img.dataset.frame), lens:img.geometry?.cameras[camera],
+        u:clamp((e.clientX-box.left)*1000/box.width), v:clamp((e.clientY-box.top)*1000/box.height)};
+    }
+    img.onpointerdown = e => {
+      if (e.button!==0 || !e.isPrimary || $("game-panel").hidden || !panels.some(p=>p.plane())) return;
+      img.setPointerCapture(e.pointerId);
+      dragPixel = pixel(e);
+      updateGame();
+    };
+    img.onpointermove = e => {
+      if (img.hasPointerCapture(e.pointerId)) { dragPixel = pixel(e); updateGame(); }
+    };
+    img.onlostpointercapture = () => { dragPixel = null; updateGame(); };
+    img.onclick = e => {
+      const point = pixel(e);
+      if (pickingCue) {
+        if (!point || camera !== "head") return;
+        cue = {u:point.u, v:point.v};
+        pickingCue = false;
+        updateAssist();
+        return;
+      }
+      if (point && !(twoPoint() && (pendingPixel || busy || contacts.length === 2))) setTarget(point);
+    };
+  }
+  setTarget(null);
+  const typing = e => ["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName);  // keys there are text, not motion
 
   addEventListener("keydown", e => {
-    if (e.code === "Backspace" && !e.repeat) { e.preventDefault(); held.clear(); sendKeys(); return restart(); }
+    if (typing(e) || $("picker").matches(":popover-open") || taskState === "loading" || taskState === "load_error") return;
+    if (e.code === "KeyH" && !$("game-panel").hidden) return;
+    if (COMMANDS[e.code]?.command === "start" && ($("start").hidden || $("start").disabled)) return;
     if (COMMANDS[e.code] || MOTION.has(e.code)) e.preventDefault();
     if (e.repeat) return;
     if (COMMANDS[e.code]) send(COMMANDS[e.code]);

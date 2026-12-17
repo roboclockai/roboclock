@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from roboclock import practice
 from roboclock.envs.lab.config import load_config
 from roboclock.envs.lab.layout import make_layout
 from roboclock.envs.lab.mdp.state import ObjectState, PhysicalState
@@ -142,6 +143,36 @@ def test_fractions_require_separate_receivers_and_removal():
     assert np.count_nonzero(task.collection[1:]) == 4
 
 
+@pytest.mark.parametrize("profile,breaks,wrong_tube,passed", [
+    (True, [(14, .004)], False, True),
+    (False, [(14, .004)], False, True),
+    (True, [(14, .1)], False, True),
+    (True, [(14, .08), (16, .08)], False, False),
+    (True, [(14, .1)], True, False),
+    (True, [(14, .2)], False, False),
+])
+def test_practice_fraction_interruptions(profile, breaks, wrong_tube, passed):
+    with practice.session("lab", "A3", enabled=profile):
+        task = bind("A3")
+    dt = .004
+    readings = [state(task, receiver=i) for i in range(5)]
+    for tick in range(1, 31001):
+        now = tick * dt
+        receiver = next((i+1 for i,(s,e) in enumerate(task.intervals) if s-.5 <= now <= e+.1), 0)
+        if any(start <= now < start + duration for start, duration in breaks):
+            receiver = 2 if wrong_tube else 0
+        task.observe(readings[receiver], dt)
+        task.advance(dt)
+        if task.terminated:
+            break
+    assert task.joint_success == passed
+    assert task.collection[1, 0] < 13.5
+    if wrong_tube:
+        assert "fraction_2_missed_or_mixed" in task.violations
+    if profile:
+        assert task.gap_seconds[0] == pytest.approx(sum(t for _,t in breaks), abs=dt)
+
+
 def test_missing_fraction_cannot_be_erased_by_later_receivers():
     task = bind("A3", "hard")
     simulate(task, 55, receiver=0)
@@ -244,3 +275,20 @@ def test_a4_oracle_holds_the_start_pose_until_the_flask_shows_pink():
     # Seen once, the cue stays seen.
     task.volume = 17.0
     assert not oracle.planner.waiting_for_cue(task)
+
+
+@pytest.mark.parametrize("key", ["A1", "A2", "A4"])
+@pytest.mark.parametrize("level", ["easy", "medium", "hard"])
+def test_only_easy_allows_reopening_an_underfilled_valve(key, level):
+    task = bind(key, level)
+    simulate(task, 0.2)
+    simulate(task, 1/120, opening=0)
+    if level != "easy":
+        assert "early_action" in task.violations and not task.joint_success
+        return
+    simulate(task, task.completion_dwell + 1, opening=0)
+    assert not task.terminated and not task.joint_success and task.action_time is None
+    simulate(task, (task.minimum_volume + 0.5 - task.volume) / task.nominal_flow)
+    simulate(task, task.completion_dwell + 0.1, opening=0)
+    assert task.joint_success and task.valid_amount()
+    assert sum(e["type"] == "underfill_pause" for e in task.event_log) == 1

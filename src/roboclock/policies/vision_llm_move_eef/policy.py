@@ -323,6 +323,14 @@ class MoveEefPolicy:
             out[DOF * i + ARM_DOF : DOF * (i + 1)] = min(max(self.fingers[i], self.finger_min), finger_max)
         return out
 
+    def will_query(self, observation):
+        return (
+            not self.queue and not self.gave_up
+            and float(np.ravel(observation["sim_time"])[0]) >= self.hold_until
+            and (not self.max_queries or self.requests < self.max_queries)
+            and (self.trail is None or self.at_rest(observation, record=False))
+        )
+
     def act(self, observation):
         self.queried = False
         now = float(np.ravel(observation["sim_time"])[0])
@@ -342,16 +350,17 @@ class MoveEefPolicy:
             self.hold_until = max(self.hold_until, now + MIN_TURN)  # a wait has set its own
         return self.action()
 
-    def at_rest(self, observation):
+    def at_rest(self, observation, *, record=True):
         """Whether the arms and jaws have stopped moving after a motion's last step (or
         SETTLE_LIMIT has passed). The drives trail a moving command, so the commanded path ends
         before the hand is there; the model's next views and its arrival check wait for it."""
         joints = np.asarray(observation["joint_positions"], dtype=float)
-        self.trail.append(np.r_[joints, np.asarray(observation["gripper_width"], dtype=float) * (SETTLE_STILL / SETTLE_WIDTH)])
+        trail = self.trail if record else self.trail.copy()
+        trail.append(np.r_[joints, np.asarray(observation["gripper_width"], dtype=float) * (SETTLE_STILL / SETTLE_WIDTH)])
         window = max(2, round(SETTLE_WINDOW * self.control_hz))
-        if len(self.trail) > SETTLE_LIMIT * self.control_hz:
+        if len(trail) > SETTLE_LIMIT * self.control_hz:
             return True
-        return len(self.trail) > window and float(np.max(np.abs(self.trail[-1] - self.trail[-1 - window]))) < SETTLE_STILL
+        return len(trail) > window and float(np.max(np.abs(trail[-1] - trail[-1 - window]))) < SETTLE_STILL
 
     # ------------------------------------------------------------------ what the model reads
     def measured(self, observation, i):

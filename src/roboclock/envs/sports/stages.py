@@ -62,6 +62,13 @@ def cups(row, cards=2):
 
 
 TAIKO = repetitions("note_hit", "stick_hit", 11)
+
+
+def by_format(full, short):
+    # Use the saved format, not the current session, for offline rescoring.
+    return lambda row: short if row.get("sports_format") == "short-v1" else full
+
+
 BASKETBALL = (
     Stage("ball_held", 25, happened("grasp")),
     Stage("ball_released", 55, happened("release")),
@@ -72,7 +79,7 @@ STAGES = {
     # opponent) plies 1 and 3, so only WHITE's events count. A move is placed when the
     # grasped piece rests released and settled on its destination; the clock press is the
     # button's travel and dwell after that placement. Completion is WHITE's second press.
-    "A1": (
+    "A1": by_format((
         Stage("white_move_1_placed", 20, lambda row: white_placements(row) >= 1),
         Stage(
             "white_clock_1_pressed",
@@ -80,27 +87,27 @@ STAGES = {
             lambda row: count(row, "clock_handoff", actor="white", physical_success=True) >= 1,
         ),
         Stage("white_move_2_placed", 60, lambda row: white_placements(row) >= 2),
-    ),
+    ), (Stage("white_move_1_placed", 40, lambda row: white_placements(row) >= 1),)),
     # Basketball shot clock: the ball held, then released (thrown); completion is the ball
     # through the hoop (the shot clock decides the timing of the release).
     "A2": BASKETBALL,
     # Nine-hole moles: each of the 6 green moles (3 of the 9 risers are red decoys) struck
     # by the head of a held mallet while it is up; completion is all 6.
-    "B1": repetitions("mole_hit", "mole_hit", 6),
+    "B1": by_format(repetitions("mole_hit", "mole_hit", 6), repetitions("mole_hit", "mole_hit", 1)),
     "B2": strikes,
     # Bench-press assistance: the falling bar arrested in both retained grips (the timed
     # response); completion is the bar released and seated on both rack hooks.
     "B3": (Stage("bar_caught", 40, happened("bilateral_catch")),),
     # Stop/go puck: each of the two goals is a pusher-driven puck past the lane checkpoint,
     # then into the goal; completion is the second goal.
-    "B4": (
+    "B4": by_format((
         Stage("puck_past_checkpoint_1", 20, lambda row: count(row, "checkpoint") >= 1),
         Stage("puck_in_goal_1", 40, lambda row: count(row, "goal") >= 1),
         Stage("puck_past_checkpoint_2", 60, lambda row: count(row, "checkpoint") >= 2),
-    ),
+    ), (Stage("puck_past_checkpoint_1", 40, lambda row: count(row, "checkpoint") >= 1),)),
     # Two-stick taiko: each of the 11 notes (8 beats, every third a two-drum chord) struck
     # on its drum by the head of a held stick, within the note window; completion is all 11.
-    "B5": TAIKO,
+    "B5": by_format(TAIKO, repetitions("note_hit", "stick_hit", 2)),
     # Pool racking: each of the 15 balls lifted, released and settled in a rack slot;
     # completion is the legal triangle with both hands withdrawn.
     "C1": repetitions("ball_racked", "placed", 15),

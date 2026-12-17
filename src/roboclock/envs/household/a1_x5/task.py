@@ -135,6 +135,13 @@ class SugarPour(X5Task):
         self.jar_g -= out
         self.flow = out / dt
         if out > 0:
+            if self.spec.difficulty == "easy" and "jar_set_down" in self.events:
+                # Keep the completed pour in the log. A new pour needs a new
+                # stable release before stirring. Never reset an existing violation.
+                self.events.pop("jar_set_down")
+                self.sugar_at_set_down = None
+                if "stirred" in self.events:
+                    self.violation("stir_before_jar_set_down")
             self.mark("pour_started")
             if s["mouth_over_glass"]:
                 self.air_glass_g += out

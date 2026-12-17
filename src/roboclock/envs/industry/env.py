@@ -24,6 +24,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from roboclock.envs import robodojo_rig as spec
+from roboclock.simulators.isaac.preview import Preview
 from roboclock.envs.base import BenchmarkEnv
 from roboclock.envs.industry.config import load_config
 from roboclock.envs.industry.tasks import make_task
@@ -57,6 +58,7 @@ class IndustryEnv(BenchmarkEnv):
         config_path=None,
         asset_catalog=None,
         depth=False,
+        teleop_realtime=False,
         oracle=False,
         start_pose=None,
     ):
@@ -75,6 +77,7 @@ class IndustryEnv(BenchmarkEnv):
         if asset_catalog is not None:
             raise ValueError("Industry scenes use their native asset manifests; --asset-catalog is unsupported")
         self.task_id, self.difficulty = task_id, difficulty
+        self.preview = Preview(teleop_realtime)
         self.depth, self.oracle = depth, oracle
         self.task = self.scene = self.native = self.monitor = None
         self.native_controller = None
@@ -85,7 +88,7 @@ class IndustryEnv(BenchmarkEnv):
         self.action_space = gym.spaces.Box(
             np.tile(JOINT_LOW, 2), np.tile(JOINT_HIGH, 2), dtype=np.float32
         )
-        templates = {"cam_head": spec.HEAD_CAMERA, "cam_left_wrist": spec.WRIST_CAMERA, "cam_right_wrist": spec.WRIST_CAMERA}
+        templates = {"cam_head": spec.HEAD_CAMERA, "cam_left_wrist": spec.wrist_model(teleop_realtime), "cam_right_wrist": spec.wrist_model(teleop_realtime)}
         self.image_shapes = {
             spec.OBSERVATION_KEYS[name]: (t["resolution"][1], t["resolution"][0]) for name, t in templates.items()
         }
@@ -147,10 +150,19 @@ class IndustryEnv(BenchmarkEnv):
 
         World.clear_instance()
         create_new_stage()
-        rig.configure(no_render=self.no_render)
         output = self.workdir / f"task{number}-seed{self.task.spec.seed}"
         output.mkdir(parents=True, exist_ok=True)
-        self.scene = self.native.make_scene(output, resolved)
+        previous = rig.configure()
+        # Keep the GPU-compatible collision partition in both Easy entry points.
+        rig.configure(
+            no_render=self.no_render,
+            realtime=self.preview.enabled,
+            preview_hulls=self.preview.enabled and self.task.spec.difficulty != "easy",
+        )
+        try:
+            self.scene = self.native.make_scene(output, resolved)
+        finally:
+            rig.configure(**previous)
         hz = round(1 / self.scene.world.get_physics_dt())
         configured = self.config["tasks"].get(self.task.task_id, {}).get("physics_hz", hz)
         if not hz == self.native.physics_hz == configured:
@@ -168,9 +180,10 @@ class IndustryEnv(BenchmarkEnv):
         # policy calls it.
         self.native_controller = self.native.load()[1](self.scene, "nominal") if self.oracle else None
         MinimalContext(self.scene, number, output)
-        if self.native.readback_cache:
+        if self.native.readback_cache or self.preview.enabled:
             self.scene.dual.native_readback_cache_enabled = True
         self.monitor = MONITORS[number](self.scene, resolved, self.native)
+        self.monitor.difficulty = self.task.spec.difficulty
         self.physics_steps = 0
         self.max_physics_steps = round(self.task.spec.max_time * hz)
         self._cue = getattr(self.scene, "cue_state", None)
@@ -202,6 +215,7 @@ class IndustryEnv(BenchmarkEnv):
         self.joint_index = {side: [dual.names[side].index(f"joint{i}") for i in range(1, 9)] for side in SIDES}
 
     def _close_scene(self):
+        self.preview.close()
         if self.scene is None:
             return
         scene = self.scene
@@ -258,6 +272,10 @@ class IndustryEnv(BenchmarkEnv):
             # Throughput tasks observe once more after the last step, before scoring.
             self.native_observation = self.scene.observe()
         self.task.record(self.monitor.outcome(self.native_observation))
+        if self.task.spec.difficulty == "easy" and self.task.spec.task_id == "A2":
+            self.task.carrier_angle_deg = self.native_observation["carrier_angle_deg"]
+        elif self.task.spec.difficulty == "easy" and self.task.spec.task_id == "B3":
+            self.task.bearing_inside = self.monitor.inside(self.native_observation)
         self.task.event_log = [
             dict(time=v["time_s"] if isinstance(v, dict) else v, type=k)
             for k, v in sorted(
@@ -326,10 +344,12 @@ class IndustryEnv(BenchmarkEnv):
             self._warmup = False
             self.rig_check = rig.measure(scene)
             scene.rig["measured"] = self.rig_check
+            if self.preview.enabled:
+                self.preview.start(scene.world)
         elif cue != self._cue:
             # Kit 6 can keep stale signal materials in an existing render product; rebuild
             # it (no physics).
-            for _, camera in cameras:
+            for key, camera in cameras:
                 camera.destroy()
                 camera.initialize()
                 if self.depth:
@@ -339,8 +359,11 @@ class IndustryEnv(BenchmarkEnv):
                 scene.world.render()
                 capture_camera(1)
             self._cue = cue
-        scene.world.render()
-        capture_camera(int(self.config["sim"].get("render_subframes", 2)))
+        if self.preview.enabled:
+            self.preview.render()
+        else:
+            scene.world.render()
+            capture_camera(int(self.config["sim"].get("render_subframes", 2)))
         if float(scene.world.current_time) != before:
             raise RuntimeError("Rendering advanced physics")
         images = {}

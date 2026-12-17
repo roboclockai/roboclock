@@ -213,40 +213,39 @@ throughput_tasks:
 # (zero inference latency, zero control delay) of the compared quantity (reaction_latency;
 # B1 transfer_deadline: placement completion - alarm). The oracle is a reference level, not
 # an optimal time. hard = max(t / 0.8, t + 0.30 s, 1.0 s) rounded up to 0.01 s;
-# medium = sqrt(easy * hard) rounded to 0.01 s; easy = 4 x t (no lab reactive limit has a
-# documented real-world time).
+# Medium retains the original calibration. Easy uses the longer interactive response windows.
 #   t: B1 1.172 (transfer 5.080), B2 1.504, B3 1.592, B4 1.69, B5 1.82, B6/B7 0.324 s.
 # B2/B5 t includes the oracle's cue_reaction_delay (0.6 / 0.3 s, control above).
 reactive_tasks:
   B1:
-    easy: {reaction_latency: [4.69, 4.69], transfer_deadline: [20.32, 20.32]}
+    easy: {reaction_latency: [9.0, 9.0], transfer_deadline: [25.0, 25.0]}
     medium: {reaction_latency: [2.63, 2.63], transfer_deadline: [11.36, 11.36]}
     hard: {reaction_latency: [1.48, 1.48], transfer_deadline: [6.35, 6.35]}
   B2:
-    easy: {reaction_latency: [6.02, 6.02]}
+    easy: {reaction_latency: [10.0, 10.0]}
     medium: {reaction_latency: [3.36, 3.36]}
     hard: {reaction_latency: [1.88, 1.88]}
   B3:
-    easy: {reaction_latency: [6.37, 6.37]}
+    easy: {reaction_latency: [10.0, 10.0]}
     medium: {reaction_latency: [3.56, 3.56]}
     hard: {reaction_latency: [1.99, 1.99]}
   B4:
-    easy: {reaction_latency: [6.76, 6.76]}
+    easy: {reaction_latency: [10.0, 10.0]}
     medium: {reaction_latency: [3.79, 3.79]}
     hard: {reaction_latency: [2.12, 2.12]}
 
   B5:
-    easy: {reaction_latency: [7.28, 7.28]}
+    easy: {reaction_latency: [18.0, 18.0]}
     medium: {reaction_latency: [4.07, 4.07]}
     hard: {reaction_latency: [2.28, 2.28]}
   # B6/B7: hard is the 1.0 s floor. B6's pressure needle only oscillates until the vent,
   # and B7's inflow is 10 mL / deadline, so the carboy overflows exactly at the deadline.
   B6:
-    easy: {reaction_latency: [1.3, 1.3]}
+    easy: {reaction_latency: [4.0, 4.0]}
     medium: {reaction_latency: [1.14, 1.14]}
     hard: {reaction_latency: [1.0, 1.0]}
   B7:
-    easy: {reaction_latency: [1.3, 1.3]}
+    easy: {reaction_latency: [4.0, 4.0]}
     medium: {reaction_latency: [1.14, 1.14]}
     hard: {reaction_latency: [1.0, 1.0]}
 
@@ -311,11 +310,11 @@ liquid_tasks:
     margin_seconds: {easy: 4.0, medium: 2.5, hard: 1.5}
   A3:
     switch_seconds: {easy: 20.0, medium: 12.0, hard: 5.0}
-  # Full-open titrant flow is 2 mL / margin = 0.33 / 0.50 / 1.0 mL/s. Easy and medium are within
+  # Full-open titrant flow is 2 mL / margin = 0.22 / 0.50 / 1.0 mL/s. Easy and medium are within
   # a Class A 50 mL buret (ASTM E287 Table 2: at most 0.42-0.56 mL/s); hard's 1.0 mL/s is within
   # Class B / ISO 385 type II 50 mL buret delivery (ASTM E287 Table 3: 50 mL in no less than 50 s).
   A4:
-    margin_seconds: {easy: 6.0, medium: 4.0, hard: 2.0}
+    margin_seconds: {easy: 9.0, medium: 4.0, hard: 2.0}
 
 liquid_visuals:
   # RaytracedLighting for speed; set PathTracing for offline-quality liquid renders.

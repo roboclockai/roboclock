@@ -183,12 +183,12 @@ def task_rule(task_id):
     return TASK_RULES.get(task_id, "")
 
 
-def judged_rules(task_id, resolved=None):
+def judged_rules(task_id, resolved=None, difficulty=None):
     """Rules every level of a task is judged by that its approved text does not state: the
     task's own (``TASK_RULES``), a C task's stall stop, what the arms may touch and, for A2
     and A3, how firmly to grasp and how far to open."""
     rules = [task_rule(task_id)]
-    if CATEGORY_OF[task_id] == "C" and resolved is not None:
+    if CATEGORY_OF[task_id] == "C" and resolved is not None and difficulty != "easy":
         rules.append(stall_rule(task_id, resolved))
     rules.append(contact_rule())
     if task_id in GRIP_TASKS:
@@ -212,6 +212,14 @@ def level_spec(task_id, difficulty, resolved):
     key, apply, text = TEMPORAL[task_id]
     level = LEVEL_TABLE["tasks"][task_id][difficulty]
     spec = copy.deepcopy(resolved)
+    if difficulty == "easy":
+        if task_id == "A2":
+            spec["rotation_deg_s"] = -2.5
+            level = {key: 24., "max_time": 125.}
+        elif task_id == "B3":
+            spec["rolling_drag"] = 31.
+            spec["bearing_sdf_resolution"] = 256
+            level = {key: 7., "max_time": 80.}
     apply(spec, float(level[key]))
     spec["difficulty"] = difficulty
     spec["temporal"] = {key: float(level[key])}
@@ -289,7 +297,7 @@ class IndustryTask:
         """
         return (
             f"{self.spec.instruction} {self.spec.time_requirement} "
-            f"{judged_rules(self.task_id, self.spec.resolved)}"
+            f"{judged_rules(self.task_id, self.spec.resolved, self.spec.difficulty)}"
         ).strip()
 
     def record(self, outcome: dict):

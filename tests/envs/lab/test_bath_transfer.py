@@ -63,7 +63,7 @@ def test_film_lift_counts_from_the_first_centimetre_of_rise(task_factory):
     assert task.temporal_success
 
 
-@pytest.mark.parametrize("difficulty,tolerance", [("easy", 4.0), ("medium", 2.0), ("hard", 1.0)])
+@pytest.mark.parametrize("difficulty,tolerance", [("easy", 6.0), ("medium", 2.0), ("hard", 1.0)])
 def test_film_late_lift_window_follows_difficulty(difficulty, tolerance):
     config = load_config()
     task = make_task("A5", difficulty, 7, config)
@@ -98,7 +98,7 @@ def test_early_transfer_remains_invalid(task_factory, task_id, time):
     assert task.physical_success and not task.temporal_success
 
 
-@pytest.mark.parametrize("task_id,time", [("A5", 16.1), ("A6", 34.1)])
+@pytest.mark.parametrize("task_id,time", [("A5", 18.1), ("A6", 34.1)])
 def test_missing_deadline_fails(task_factory, task_id, time):
     task = task_factory(task_id)
     task.observe(state(task, grasp=True), 0.01)
@@ -134,13 +134,14 @@ def test_heat_shock_exit_has_the_levels_tolerance_on_both_sides(task_factory, ex
 
 def test_bath_instructions_state_their_windows():
     for level, tolerance in (("easy", 4.0), ("medium", 2.0), ("hard", 1.0)):
+        load, transfer, film = (25, 12, 6) if level == "easy" else (15, 5, tolerance)
         a6 = make_task("A6", level, 0, load_config()).gen_instruction()
         assert f"between {30 - tolerance:.2f} and {30 + tolerance:.2f} seconds after immersion" in a6
-        assert "immersed by 15 s" in a6
-        assert "released in the ice bucket within 5 seconds of leaving" in a6
+        assert f"immersed by {load} s" in a6
+        assert f"released in the ice bucket within {transfer} seconds of leaving" in a6
         a5 = make_task("A5", level, 0, load_config()).gen_instruction()
-        assert "immersed by 15 s" in a5 and f"within {tolerance:.2f} s after the countdown ends" in a5
-        assert "released within 5 s of the lift" in a5
+        assert f"immersed by {load} s" in a5 and f"within {film:.2f} s after the countdown ends" in a5
+        assert f"released within {transfer} s of the lift" in a5
         assert len(a5) <= 512 and len(a6) <= 512  # the observation space's limit
 
 
@@ -191,7 +192,7 @@ def test_film_countdown_starts_only_after_controlled_full_immersion(task_factory
 
 def test_film_never_loaded_does_not_report_overdevelopment(task_factory):
     task = task_factory("A5")
-    task.advance(16)
+    task.advance(26)
     task.observe(state(task, source=False), 0.01)
     assert task.failed
     assert "developer_loading_timeout" in task.physical_failures
@@ -214,7 +215,7 @@ def test_heat_shock_countdown_starts_at_warm_bath_immersion(task_factory):
 
 def test_tube_never_loaded_times_out(task_factory):
     task = task_factory("A6")
-    task.advance(16)
+    task.advance(26)
     task.observe(state(task, source=False), 0.01)
     assert task.failed and "warm_bath_loading_timeout" in task.physical_failures
     assert "heat_exposure_exceeded" not in task.violations

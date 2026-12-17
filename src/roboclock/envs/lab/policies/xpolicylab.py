@@ -20,11 +20,12 @@ Custom policy factories take no arguments, so the policy is configured by enviro
                          instruction unchanged (RoboDojo checkpoints). Read by every XPolicyLab client
                          (this one, xvla, openwam, internw0) through policy_instruction().
 
-Under ``roboclock eval --time-model streaming`` the evaluator takes whole chunks (act_chunk) and
+Under ``roboclock eval --time-model streaming`` or ``concurrent`` the evaluator takes whole chunks (act_chunk) and
 reports which action is in effect (on_action).
 """
 
 import asyncio
+import atexit
 import io
 import json
 import os
@@ -141,11 +142,33 @@ class Connection:
 
     def __init__(self, url, cookie=None, timeout=120.0):
         self.loop = asyncio.new_event_loop()
-        threading.Thread(target=self.loop.run_forever, name="xpolicylab", daemon=True).start()
+        self.thread = threading.Thread(target=self.loop.run_forever, name="xpolicylab", daemon=True)
         self.timeout = timeout
-        self.socket = self.run(self.open(url, cookie))
-        self.evaluation_id = f"roboclock-{uuid.uuid4().hex[:12]}"
-        self.server_instance = self.request("hello", {}).get("server_instance_id")
+        self.socket = None
+        # XPolicyLab's server binds to the first evaluation_id it sees and rejects any other, so every
+        # client of one server (warm-up, then each episode's process) must send the same one.
+        self.evaluation_id = (
+            os.environ.get("XPOLICYLAB_EVALUATION_ID") or f"roboclock-{uuid.uuid4().hex[:12]}"
+        )
+        self.thread.start()
+        try:
+            self.socket = self.run(self.open(url, cookie))
+            self.server_instance = self.request("hello", {}).get("server_instance_id")
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        """Finish the websocket handshake before retiring the event loop."""
+        if self.loop.is_closed():
+            return
+        try:
+            if self.socket is not None:
+                self.run(self.socket.close())
+        finally:
+            self.loop.call_soon_threadsafe(self.loop.stop)
+            self.thread.join()
+            self.loop.close()
 
     def run(self, coroutine):
         return asyncio.run_coroutine_threadsafe(coroutine, self.loop).result()
@@ -163,7 +186,8 @@ class Connection:
         headers = {"Cookie": f"code-server-session={cookie}"} if cookie else None
         # Frames carry multi-camera observations; the server also disables compression.
         return await connect(
-            url, max_size=None, compression=None, open_timeout=60, **{header_option: headers}
+            url, max_size=None, compression=None, open_timeout=60, close_timeout=2,
+            **{header_option: headers},
         )
 
     def request(self, message_type, payload, *, trial_id=None, step=0):
@@ -205,8 +229,18 @@ class Connection:
 _CONNECTIONS = {}
 
 
+@atexit.register
+def close_connections():
+    """Connections are shared across episodes in this process."""
+    while _CONNECTIONS:
+        _, client = _CONNECTIONS.popitem()
+        client.close()
+
+
 def connection():
     url = os.environ.get("XPOLICYLAB_URL")
+    if not url:
+        url = os.environ.get("XPOLICYLAB_URLS", "").split(",")[0].strip()
     if not url:
         raise ValueError("Set XPOLICYLAB_URL to the policy server, e.g. ws://10.0.0.5:6000")
     if url not in _CONNECTIONS:
@@ -246,8 +280,13 @@ class XPolicyLabPolicy:
         self.gripper = command[[6, 13]]
         return target
 
+    def will_query(self, observation):
+        """The streaming evaluator uses act_chunk, which always requests a new chunk."""
+        return True
+
     def act_chunk(self, observation):
         """Streaming mode: one query; the whole chunk of joint targets at the control rate."""
+        self.queried = True
         pairs = self.infer(observation)
         self.chunk_commands[len(self.chunk_commands)] = [command for command, _ in pairs]
         return np.stack([target for _, target in pairs])

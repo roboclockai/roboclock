@@ -34,6 +34,7 @@ class ArcadeAdapter(Adapter):
         self.native = cls(self.spec.difficulty, self.spec.seed, c)
         b = DualTaikoBackend(self.runtime, c)
         self.backend = b
+        b.batch_reads = self.preview.enabled
         b.reset(self.native)
         apply_presentation_camera(b)
         title = b.stage.GetPrimAtPath("/World/Title")

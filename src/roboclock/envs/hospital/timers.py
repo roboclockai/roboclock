@@ -106,6 +106,9 @@ class Dial:
         import numpy as np
         from pxr import Gf
 
+        if getattr(self, "_drawn_fraction", None) == fraction:
+            return
+        self._drawn_fraction = fraction
         angle = (1.0 - fraction) * 2 * np.pi
         cx, cy, cz = self.center
         reach = self.hand_length / 2
@@ -125,6 +128,9 @@ class Dial:
     def _show(self, count):
         from pxr import UsdGeom
 
+        if getattr(self, "_drawn_count", None) == count:
+            return
+        self._drawn_count = count
         for n, prim in enumerate(self.segments):
             imageable = UsdGeom.Imageable(prim)
             imageable.MakeVisible() if n < count else imageable.MakeInvisible()

@@ -19,6 +19,8 @@ class BenchmarkEnv(gym.Env, ABC):
     """
 
     environment_id: str
+    # create_env(realtime_env=True) pairs lightweight cameras with evaluator pacing.
+    realtime_env: bool = False
 
     @abstractmethod
     def advance_latency(self, seconds: float):

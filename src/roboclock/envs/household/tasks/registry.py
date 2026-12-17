@@ -6,6 +6,7 @@
 through ``update()`` and advances it with ``advance(dt)``; see ``x5/task_base.py``.
 """
 
+from roboclock import practice
 import importlib
 import json
 from pathlib import Path
@@ -19,4 +20,5 @@ def make_task(task_id: str, difficulty="medium", seed=0, config=None, **override
     if not matches:
         raise ValueError(f"Unknown task {task_id!r}; choose one of {', '.join(TASKS)}")
     cls = matches[0]
-    return cls(cls.Spec.sample(cls.task_id, difficulty, seed, **overrides))
+    spec = cls.Spec.sample(cls.task_id, difficulty, seed, **overrides)
+    return cls(practice.household(spec) if difficulty == "easy" else spec)

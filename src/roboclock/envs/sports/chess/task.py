@@ -33,6 +33,12 @@ class DuelTask(MeshChessTask):
         self.operations = [
             Operation(by_square[op.piece[6:]], op.destination, op.kind) for op in operations
         ]
+        moving = {op.piece for op in self.operations}
+        self.stationary = {
+            name: self.position(square) for name, square in self.locations.items() if name not in moving
+        }
+        # Test the moved pieces first so an unfinished move short-circuits quickly.
+        self.placement_order = [op.piece for op in self.operations] + list(self.stationary)
         self.expected = dict(self.locations)
         for op in self.operations:
             self.expected[op.piece] = op.destination
@@ -67,14 +73,9 @@ class DuelTask(MeshChessTask):
         state = states[self.actor]
         for name, obj in state["objects"].items():
             if (
-                not np.isfinite(
-                    np.r_[
-                        obj["position"],
-                        obj["velocity"],
-                        obj["orientation"],
-                        obj["angular_velocity"],
-                    ]
-                ).all()
+                not np.isfinite(np.concatenate((
+                    obj["position"], obj["velocity"], obj["orientation"], obj["angular_velocity"]
+                ))).all()
                 or obj["position"][2] < 0.72
             ):
                 self.violation("invalid_or_dropped_piece")
@@ -83,20 +84,20 @@ class DuelTask(MeshChessTask):
             if obj["grasped"]:
                 self.grasped.add(name)
             if (
-                name not in {op.piece for op in self.operations}
-                and np.linalg.norm(obj["position"] - self.position(self.locations[name])) > 0.012
+                name in self.stationary
+                and np.linalg.norm(obj["position"] - self.stationary[name]) > 0.012
             ):
                 self.violation("unrelated_piece_moved")
         if self.turn_complete:
             if set(state["objects"]) != set(self.expected) or not all(
-                self.located(n, o) for n, o in state["objects"].items()
+                self.located(n, state["objects"][n]) for n in self.placement_order
             ):
                 self.violation("placement_lost_after_clock")
             return
         candidate = (
             set(state["objects"]) == set(self.expected)
-            and all(self.located(n, o) for n, o in state["objects"].items())
             and all(op.piece in self.grasped for op in self.operations)
+            and all(self.located(n, state["objects"][n]) for n in self.placement_order)
         )
         self._settled = self._settled + dt if candidate else 0
         self.placement_valid = self._settled >= self.config["physics"]["placement_dwell"]

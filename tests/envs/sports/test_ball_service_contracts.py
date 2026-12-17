@@ -305,7 +305,7 @@ def test_eager_calibration_config_reaches_the_task():
 def test_instruction_states_the_tier_schedule(level):
     from roboclock.envs.sports.tasks import make_task
 
-    preparation, interval = tier_schedule(level)
+    preparation, interval = (25, 16) if level == "easy" else tier_schedule(level)
     instruction = make_task("C3", level, 0).spec.instruction
     assert f"6 timed demands (every {interval:g} s from {preparation:g} s)" in instruction
     assert "Never exceed 4 balls" in instruction

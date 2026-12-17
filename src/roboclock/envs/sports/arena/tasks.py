@@ -60,11 +60,10 @@ def retained(o, hand_index=0):
 
 
 def cup_valid(o, target, support_force, held):
-    up = Rotation.from_quat(np.roll(o["orientation"], -1)).apply([0, 0, 1])
     return bool(
         np.linalg.norm(np.asarray(o["position"])[:2] - target[:2]) < CUP_TOLERANCE
         and abs(o["position"][2] - target[2]) < 0.006
-        and up[2] > 0.985
+        and Rotation.from_quat(np.roll(o["orientation"], -1)).apply([0, 0, 1])[2] > 0.985
         and np.linalg.norm(o["velocity"]) < 0.035
         and np.linalg.norm(o["angular_velocity"]) < 0.25
         and support_force > 0.015
@@ -378,7 +377,7 @@ class Task:
         if len(self.card_times) >= required:
             if self.time - self.card_times[required - 1] >= c_class.SETTLE_S:
                 self.finish_cups("all_done")
-        elif c_class.stalled("C2", self.time, self.last_card_time(), start):
+        elif c_class.stalled("C2", self.time, self.last_card_time(), start, difficulty=self.b.config.get("difficulty")):
             self.finish_cups("stall")
         if not self.done and self.time >= start + self.c["cups_horizon"] - 1e-8:
             self.finish_cups("horizon")

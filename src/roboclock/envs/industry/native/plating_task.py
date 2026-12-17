@@ -17,6 +17,7 @@ from scipy.spatial.transform import Rotation
 from roboclock.envs.rates import CONTROL_HZ
 
 from . import rig
+from .arx_cell_task import normal_impulse
 from .paths import asset_path, portable_json_loads
 from .plating_scene import LOAD_PAD_CENTER, LOAD_PAD_TOP_Z
 from .v2.kinematics import UrdfArm
@@ -106,6 +107,8 @@ class PlatingScene:
         self.first_contacts = {}
         self.contact_geometry = {}
 
+        preview = rig.configure()["realtime"]
+
         def contact(headers, data):
             for h in headers:
                 actors = sorted((str(PhysicsSchemaTools.intToSdfPath(v)) for v in (h.actor0, h.actor1)))
@@ -114,7 +117,7 @@ class PlatingScene:
                 finger = arm is not None and arm.endswith(('/link7', '/link8'))
                 for i in range(h.contact_data_offset, h.contact_data_offset + h.num_contact_data):
                     d = data[i]
-                    normal = float(abs(np.dot(np.asarray(d.impulse), np.asarray(d.normal))))
+                    normal = normal_impulse(d) if preview else float(abs(np.dot(np.asarray(d.impulse), np.asarray(d.normal))))
                     if normal <= 1e-08:
                         continue
                     key = ' | '.join(actors)

@@ -81,7 +81,7 @@ class CutleryOrganization(X5Task):
         self.all_hold = self.all_hold + dt if s["correct"] >= len(LOOSE) and not s["wrong"] else 0.0
         if self.all_hold >= TP.SETTLE_S:
             self.end("all_done")
-        elif TP.stalled(self.time, self.last_job, ORACLE_S, steps=len(LOOSE)):
+        elif TP.stalled(self.time, self.last_job, ORACLE_S, steps=len(LOOSE), difficulty=self.spec.difficulty):
             self.end("stall")
 
     @property

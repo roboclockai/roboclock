@@ -8,6 +8,8 @@ from roboclock.simulators.isaac.rig_view import RigView
 
 
 class ChessBackend(RigView):
+    batch_reads = False
+
     def __init__(self, runtime, config):
         self.runtime, self.config = runtime, config
         self.world = self.camera = None
@@ -295,40 +297,63 @@ class ChessBackend(RigView):
         from roboclock.simulators.isaac.embodiments.single import width
 
         aperture = width(self)
+        if self.batch_reads:
+            # The contact view includes every piece and both buttons in prim_paths order.
+            positions, orientations = self.contacts.get_world_poses()
+            velocities = self.contacts.get_velocities()
+        magnitudes = np.linalg.norm(forces, axis=-1)
+        touching = (magnitudes[:, :3] > threshold).any(axis=1)
+        bilateral = (magnitudes[:, :2] > threshold).all(axis=1)
         objects = {}
         for name, body in self.objects.items():
-            p, r = body.get_world_pose()
-            v = body.get_linear_velocity()
-            f = forces[rows[name]]
-            grasped, _ = self.grasps.update(
-                name,
-                f[:2],
-                aperture,
-                p,
-                ee,
-                v,
-                tool_v,
-                self.config["scene"]["piece_radius"],
-                self.config["scene"]["piece_height"],
-                dt,
-            )
+            row = rows[name]
+            if self.batch_reads:
+                p, r = positions[row], orientations[row]
+                v, angular = velocities[row, :3], velocities[row, 3:]
+            else:
+                p, r = body.get_world_pose()
+                v, angular = body.get_linear_velocity(), body.get_angular_velocity()
+            f = forces[row]
+            if self.batch_reads and not bilateral[row]:
+                # A missing finger contact breaks the continuous grasp interval.
+                self.grasps.durations[name] = 0.0
+                grasped = False
+            else:
+                grasped, _ = self.grasps.update(
+                    name,
+                    f[:2],
+                    aperture,
+                    p,
+                    ee,
+                    v,
+                    tool_v,
+                    self.config["scene"]["piece_radius"],
+                    self.config["scene"]["piece_height"],
+                    dt,
+                )
             support_index = 4 if self.task.expected[name] == "capture" else 3
+            support_force = (
+                magnitudes[row, support_index] if self.batch_reads else np.linalg.norm(f[support_index])
+            )
             objects[name] = {
                 "position": p.copy(),
                 "orientation": r.copy(),
                 "velocity": v.copy(),
-                "angular_velocity": body.get_angular_velocity().copy(),
+                "angular_velocity": angular.copy(),
                 "grasped": grasped,
-                "robot_contact": bool(np.any(np.linalg.norm(f[:3], axis=-1) > threshold)),
-                "supported": bool(np.linalg.norm(f[support_index]) > threshold),
+                "robot_contact": bool(touching[row]),
+                "supported": bool(support_force > threshold),
             }
         pressed = {}
         opponent_robot_contact = False
         travel = {}
         for name, body in self.buttons.items():
-            p, _ = body.get_world_pose()
+            if self.batch_reads:
+                p = positions[rows[name]]
+            else:
+                p, _ = body.get_world_pose()
             travel[name] = float(self.button_rest[name][2] - p[2])
-            contact = bool(np.any(np.linalg.norm(forces[rows[name], :3], axis=-1) > threshold))
+            contact = bool(touching[rows[name]])
             if name == "opponent":
                 opponent_robot_contact = contact
             pressed[name] = travel[name] >= self.config["physics"]["button_threshold"] and (

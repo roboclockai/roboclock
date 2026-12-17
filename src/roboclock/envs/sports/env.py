@@ -39,6 +39,7 @@ class SportsBenchmarkEnv(BenchmarkEnv):
         config_path=None,
         asset_catalog=None,
         depth=False,
+        teleop_realtime=False,
         oracle=False,
         start_pose=None,
     ):
@@ -55,6 +56,7 @@ class SportsBenchmarkEnv(BenchmarkEnv):
         if str(task_id) not in SOURCES:
             raise ValueError(f"Unknown sports task {task_id!r}; choose one of {', '.join(SOURCES)}")
         self.settings = load_config(config_path)
+        self.realtime = teleop_realtime
         # robot.start_pose (roboclock.envs.start_pose): "zero" starts both arms at joint 0.
         set_start_pose(self.settings, start_pose)
         self.config = with_task_rates(self.settings, str(task_id))
@@ -81,7 +83,7 @@ class SportsBenchmarkEnv(BenchmarkEnv):
             key: gym.spaces.Box(0, 255, shape, dtype=np.uint8)
             if len(shape) == 3
             else gym.spaces.Box(0, np.inf, shape, dtype=np.float32)
-            for key, shape in observation_shapes(depth).items()
+            for key, shape in observation_shapes(depth, teleop_realtime).items()
         }
         spaces.update(
             joint_positions=gym.spaces.Box(-np.inf, np.inf, (16,), dtype=np.float32),
@@ -116,6 +118,7 @@ class SportsBenchmarkEnv(BenchmarkEnv):
         self.config = with_task_rates(self.settings, task_id)
         adapter = adapter_class(task_id)(self.runtime, task, self.settings)
         try:
+            adapter.preview.enabled = self.realtime
             adapter.build()
         except BaseException:
             adapter.close()

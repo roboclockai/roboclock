@@ -24,13 +24,15 @@ class GraspTracker:
         radius,
         height,
         dt,
+        *,
+        norms=None,
     ):
-        norms = np.linalg.norm(forces[:2], axis=-1)
-        opposing = float(np.dot(forces[0], forces[1])) < -0.2 * norms[0] * norms[1]
+        if norms is None:
+            norms = np.linalg.norm(forces[:2], axis=-1)
         relative_speed = float(np.linalg.norm(velocity - tool_velocity))
         candidate = (
             bool(np.all(norms > self.force_threshold))
-            and opposing
+            and float(np.dot(forces[0], forces[1])) < -0.2 * norms[0] * norms[1]
             and 0.001 < width <= 2 * radius + 0.014
             and np.linalg.norm(position - tool_position) < height * 0.5 + 0.025
             and relative_speed <= self.max_relative_speed

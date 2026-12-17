@@ -39,6 +39,11 @@ class BathTransfer(LabTask):
     def __init__(self, spec, parameters=None):
         super().__init__(spec)
         parameters = parameters or {}
+        training = spec.difficulty == "easy"
+        self.loading_limit = 25. if training else LOADING_LIMIT_S
+        self.transfer_limit = 12. if training else TRANSFER_LIMIT_S
+        if training and self.task_id == "A5":
+            parameters = {"tolerance_s": 6., **parameters}
         self.duration = float(
             parameters.get("duration_s", 12.0 if self.task_id == "A5" else 30.0)
         )
@@ -57,7 +62,7 @@ class BathTransfer(LabTask):
             num_samples=1,
             max_time=max(
                 self.duration + (25 if self.task_id == "A5" else 12),
-                LOADING_LIMIT_S + self.after_deadline,
+                self.loading_limit + self.after_deadline,
             ),
         )
         self.grasp_seen = False
@@ -81,7 +86,7 @@ class BathTransfer(LabTask):
         """Episode time from the countdown's start: latest event, transfer, slack. It uses the
         largest level tolerance, so the episode length is the same at every level."""
         tolerance = max(self.tolerance, *TOLERANCE_S.values())
-        return self.duration + tolerance + TRANSFER_LIMIT_S + EPISODE_SLACK_S
+        return self.duration + tolerance + self.transfer_limit + EPISODE_SLACK_S
 
     @property
     def early_tolerance(self):
@@ -108,7 +113,7 @@ class BathTransfer(LabTask):
                     max_time=self.source_entry_time + self.after_deadline,
                 )
                 self.event_log.append({"time": self.time, "type": f"{self.first_bath}_immersion_started"})
-            elif self.time > LOADING_LIMIT_S:
+            elif self.time > self.loading_limit:
                 self.physical_failures.append(f"{self.first_bath}_loading_timeout")
                 self.failed = True
             return
@@ -150,7 +155,7 @@ class BathTransfer(LabTask):
                 self.correct.add("sample_0")
                 self.attempted.add("sample_0")
             if (
-                self.time - self.transfer_start > TRANSFER_LIMIT_S
+                self.time - self.transfer_start > self.transfer_limit
                 and not self.goal_achieved
             ):
                 self.physical_failures.append("transfer_timeout")
@@ -254,9 +259,9 @@ class FilmDevelopment(BathTransfer):
     def gen_instruction(self):
         # Kept short: the observation's instruction holds 512 characters.
         return (
-            f"{super().gen_instruction()} Limits: immersed by {LOADING_LIMIT_S:g} s; lift begun "
+            f"{super().gen_instruction()} Limits: immersed by {self.loading_limit:g} s; lift begun "
             f"within {self.tolerance:.2f} s after the countdown ends; released within "
-            f"{TRANSFER_LIMIT_S:g} s of the lift."
+            f"{self.transfer_limit:g} s of the lift."
         )
 
 
@@ -275,7 +280,7 @@ class HeatShockTransfer(BathTransfer):
     def gen_instruction(self):
         low, high = self.duration - self.tolerance, self.duration + self.tolerance
         return (
-            f"{super().gen_instruction()} Limits: immersed by {LOADING_LIMIT_S:g} s; the tube must "
+            f"{super().gen_instruction()} Limits: immersed by {self.loading_limit:g} s; the tube must "
             f"leave the warm bath between {low:.2f} and {high:.2f} seconds after immersion, and "
-            f"rest released in the ice bucket within {TRANSFER_LIMIT_S:g} seconds of leaving."
+            f"rest released in the ice bucket within {self.transfer_limit:g} seconds of leaving."
         )

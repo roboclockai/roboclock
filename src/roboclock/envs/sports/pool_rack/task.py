@@ -43,6 +43,8 @@ class Task:
             self.events.append(dict(event="failure", reason=reason, time=self.b.time))
 
     def placement(self, name, o):
+        if name not in self.lifted:
+            return None
         p = np.asarray(o["position"])
         distances = np.linalg.norm(self.slots[:, :2] - p[:2], axis=1)
         slot = int(np.argmin(distances))
@@ -50,8 +52,7 @@ class Task:
             sum(o["support_contacts"].get(k, 0.0) for k in ("PoolBed", "RackTemplate")) > 0.30
         )
         valid = (
-            name in self.lifted
-            and distances[slot] < self.c["placement_tolerance"]
+            distances[slot] < self.c["placement_tolerance"]
             and abs(p[2] - self.slots[slot, 2]) < 0.003
             and max(o["forces"][:4]) < 0.05
             and supported
@@ -99,10 +100,10 @@ class Task:
                 self.fail("ball_dropped_" + name)
             for side, start in (("left", 0), ("right", 2)):
                 key = (name, side)
-                hand = s["hands"][side]
-                r = Rotation.from_quat(np.roll(hand["orientation"], -1)).as_matrix()
-                offset = r.T @ (p - np.asarray(hand["position"]))
                 if min(o["forces"][start : start + 2]) > 0.08:
+                    hand = s["hands"][side]
+                    r = Rotation.from_quat(np.roll(hand["orientation"], -1)).as_matrix()
+                    offset = r.T @ (p - np.asarray(hand["position"]))
                     if (
                         key not in self.grasp_since
                         or np.linalg.norm(offset - self.offsets[key]) > 0.004
@@ -137,7 +138,7 @@ class Task:
                     self.events.append(dict(event="placed", ball=name, slot=slot, time=now))
         self.current = occupants
         self.legal = self.legality(s, occupants) and len(self.accepted) == BALLS
-        withdrawn = all(
+        withdrawn = self.legal and all(
             min(np.linalg.norm(np.asarray(h["position"]) - p) for p in self.slots)
             > WITHDRAW_DISTANCE
             for h in s["hands"].values()
@@ -151,7 +152,7 @@ class Task:
                 return
         else:
             self.complete_since = None
-        if self.complete_since is None and c_class.stalled("C1", now, self.last_job_time()):
+        if self.complete_since is None and c_class.stalled("C1", now, self.last_job_time(), difficulty=self.difficulty):
             self.finish("stall")  # a rack that is settling is never cut short
         elif now >= self.c["horizon"] - 1e-8:
             self.finish("horizon")

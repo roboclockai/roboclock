@@ -1,9 +1,7 @@
-"""C2: two arms pour cola (a particle fluid) into six glasses in a row, all six as quickly as possible.
+"""C2: serve six glasses from two bottles. Easy uses ballistic flow and a longer budget.
 
-C-class judging (score_version 2, roboclock.evaluation.throughput): the six glasses are the Q = 6 jobs. The episode runs
-once per seed to the horizon H = 5 t_o (roboclock.evaluation.throughput) and is scored at every time tier from
-t_Q, the first time all six were served with both bottles stood back released (``all_served``, as in the
-frozen t_o). Difficulty changes nothing in the episode; it only picks the tier that fills temporal_success.
+Completion time is the first all_served event with both bottles stood back and released.
+Medium and Hard retain the particle simulation and the original horizon.
 """
 
 from dataclasses import dataclass, replace
@@ -19,7 +17,7 @@ ORACLE_S = TP.oracle_time("household", "C2")  # t_o, frozen with its source in r
 
 @dataclass(frozen=True)
 class C2Spec(X5Spec):
-    max_time: float = TP.horizon(ORACLE_S)  # H = 5 t_o at every difficulty
+    max_time: float = TP.horizon(ORACLE_S)  # Default horizon before the Easy adjustment
     target_ml: float = 90.0         # white line on each glass
     band_ml: tuple = (80.0, 105.0)
     spill_limit_ml: float = 15.0
@@ -34,7 +32,7 @@ class C2Spec(X5Spec):
 
     @classmethod
     def sample(cls, task_id, difficulty="medium", seed=0, **overrides):
-        """Identical episode at every difficulty: no process scaling (time_scale 1) and the same horizon."""
+        """Keep time_scale 1 at every difficulty. The factory applies the Easy horizon."""
         spec = super().sample(task_id, difficulty, seed, **overrides)
         return spec if "time_scale" in overrides else replace(spec, time_scale=1.0)
 
@@ -106,7 +104,10 @@ class ColaPour(X5Task):
             self.end("failure")
         elif held >= TP.SETTLE_S:
             self.end("all_done")
-        elif self.served_count() < GLASSES and TP.stalled(self.time, self.last_job, ORACLE_S, steps=GLASSES):
+        elif self.served_count() < GLASSES and TP.stalled(
+            self.time, self.last_job, ORACLE_S, steps=GLASSES,
+            difficulty=sp.difficulty, task=("household", "C2"),
+        ):
             # Once all six are served only the bottles are left to set down (part of t_Q), so no stall then.
             self.end("stall")
 
@@ -128,7 +129,7 @@ class ColaPour(X5Task):
 
     def judged(self):
         return TP.judge(self.served_t, GLASSES, self.physical_success, ORACLE_S, self.spec.difficulty,
-                        t_q=self.events.get("all_served"))
+                        t_q=self.events.get("all_served"), task=("household", "C2"))
 
     def task_metrics(self):
         s, n = self.signals, self.served_count()

@@ -343,3 +343,13 @@ def test_band_and_chamber_read_in_the_head_image():
     uv, _ = head_pixels(config, "A1", points)
     assert uv[0, 1] - uv[1, 1] >= 10.0
     assert uv[2, 1] - uv[3, 1] >= 35.0
+
+
+def test_easy_late_open_keeps_the_full_band():
+    task, _ = episode("easy", 0)
+    original = task.spec.max_time
+    start = original - 0.8
+    close = start + task.fill_lead + task.window_width - 0.25
+    drive(task, start, close)
+    assert task.joint_success and task.action_time > original
+    assert task.spec.max_time == pytest.approx(task.window_close + task.hold_after)

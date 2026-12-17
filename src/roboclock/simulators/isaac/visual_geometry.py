@@ -60,6 +60,23 @@ def revolved(profile, segments=96):
     return np.asarray(points), np.asarray(uv), np.asarray(indices)
 
 
+def update_revolved(mesh, profile, segments=96):
+    """Move rings on an existing revolved mesh with the same topology."""
+    from pxr import UsdGeom, Vt
+
+    radius, z = np.asarray(profile).T
+    angles = 2 * np.pi * np.arange(segments + 1) / segments
+    points = np.empty((len(z), segments + 1, 3), dtype=np.float32)
+    points[:, :, 0] = radius[:, None] * np.cos(angles)
+    points[:, :, 1] = radius[:, None] * np.sin(angles)
+    points[:, :, 2] = z[:, None]
+    uv = np.empty((len(z), segments + 1, 2), dtype=np.float32)
+    uv[:, :, 0] = np.arange(segments + 1) / segments
+    uv[:, :, 1] = ((z - z.min()) / max(np.ptp(z), 1e-9))[:, None]
+    mesh.GetPointsAttr().Set(Vt.Vec3fArray.FromNumpy(points.reshape(-1, 3)))
+    UsdGeom.PrimvarsAPI(mesh).GetPrimvar("st").Set(Vt.Vec2fArray.FromNumpy(uv.reshape(-1, 2)))
+
+
 def author_mesh(stage, path, arrays, position=(0, 0, 0), normals=None):
     from pxr import Gf, Sdf, UsdGeom
 

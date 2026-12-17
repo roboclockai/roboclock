@@ -18,6 +18,7 @@ infinite before. Never opening is ``no_action``.
 """
 
 import math
+from dataclasses import replace
 
 from roboclock.envs.hospital.tasks.base import HospitalTask
 from roboclock.envs.hospital.tasks.window.base import ProcessWindowTask
@@ -96,6 +97,12 @@ class DripChamberLevel(ProcessWindowTask):
     def evaluate(self, state, dt):
         if bool(state.controls.get("device_opened", False)) and self.open_time is None:
             self.open_time = self.time
+            # The initial cap still applies if the clamp never opens. Once it
+            # opens, give the player the entire advertised band exactly once.
+            if self.spec.difficulty == "easy":
+                self.spec = replace(
+                    self.spec, max_time=max(self.spec.max_time, self.window_close + self.hold_after)
+                )
             self.attempted.add("open")
             self.event_log.append({"time": self.time, "type": "clamp_opened"})
         super().evaluate(state, dt)

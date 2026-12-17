@@ -127,6 +127,8 @@ def test_privileged_state_requires_explicit_oracle(env):
 def test_evaluation_artifacts_and_latency_overshoot(env, tmp_path):
     summary = evaluate(env, episode_plan(["B1"], ["easy"], [3], [0.5]), "hold", tmp_path)
     row = json.loads((tmp_path / "episodes.jsonl").read_text())
+    assert row["easy_rules_revision"] == "2026-12-16.4"
+    assert "profile" not in row and "practice_revision" not in row
     assert row["elapsed_time"] == pytest.approx(0.1)
     assert row["latency_sim_time"] == pytest.approx(0.1)
     assert row["number_of_actions"] == 0

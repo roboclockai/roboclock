@@ -19,20 +19,12 @@ import numpy as np
 from pxr import Gf, PhysxSchema, Sdf, UsdGeom, UsdPhysics, UsdShade, Vt
 from scipy.spatial.transform import Rotation as R
 
-from roboclock.envs.household.c2_x5.scene import (
-    BODY_TOP,
-    BOTTLE_R,
-    BOTTLE_R_IN,
-    BOTTLE_XY,
-    GLASS_FLOOR,
-    GLASS_R,
-    GLASS_R_IN,
-    GLASS_RIM,
-    GLASS_XY,
-    MOUTH_Z,
-    NECK_R_IN,
-    TARGET_ML,
+from roboclock.envs.household.c2_x5.geometry import (
+    BODY_TOP, BOTTLE_R, BOTTLE_R_IN, GLASS_FLOOR, GLASS_R, GLASS_R_IN, GLASS_RIM,
+    ML, MOUTH_Z, NECK_R_IN, SP, TARGET_ML, fill_grid,
 )
+from roboclock.envs.household.c2_x5.scene import BOTTLE_XY, GLASS_XY
+from roboclock.envs.household.x5.measurements import container_volumes
 from roboclock.envs.household.x5.scene_lib import READY_Q, H
 from roboclock.envs.household.x5.sim import physics as P
 from roboclock.envs.household.x5.sim.servo import HIGH, LOW
@@ -46,8 +38,6 @@ COLA = '/World/Cola'
 FLUID = '/World/Fluid'
 ARM_GLASSES = {'Left': (2, 1, 0), 'Right': (3, 4, 5)}   # inner glass first
 JAWS = {'Left': ['/World/Arms/Left/jawP', '/World/Arms/Left/jawN'], 'Right': ['/World/Arms/Right/jawP', '/World/Arms/Right/jawN']}
-SP = .003                                   # particle spacing at rest (m)
-ML = SP**3*1e6                              # ml per particle
 PCO = SP/(2*.99*.6)                         # particle contact offset giving that rest spacing
 BOTTLE_KG, GLASS_KG = .03, .22
 GRIP_Z = .12
@@ -144,15 +134,31 @@ def _look(stage):
     return look
 
 
+def preview_particles(stage):
+    """Show the measured PBD particles without rebuilding an isosurface every tick."""
+    fluid = stage.GetPrimAtPath(FLUID)
+    PhysxSchema.PhysxParticleIsosurfaceAPI(fluid).CreateIsosurfaceEnabledAttr(False)
+    points = UsdGeom.Points(stage.GetPrimAtPath(COLA))
+    points.MakeVisible()
+    points.CreateDisplayColorAttr([Gf.Vec3f(.16, .042, .012)])
+    # The original widths, positions, smoothing, material physics and counts stay intact.
+
+
 def initial_particles():
     """Particle grid at rest spacing filling each bottle body (kept 3.5 mm off the walls)."""
-    r = BOTTLE_R_IN-.0035
-    layer = [(x, y) for x in np.arange(-r, r+1e-9, SP) for y in np.arange(-r, r+1e-9, SP) if x*x+y*y <= r*r]
+    layer, levels = fill_grid()
     pts = []
     for bx, by in BOTTLE_XY:
-        for z in np.arange(.0095, BODY_TOP-.012, SP):
+        for z in levels:
             pts += [(bx+x, by+y, H+z) for x, y in layer]
     return np.array(pts)
+
+
+def build_glasses(s, mat, sides=24):
+    for path in GLASSES:
+        _disc(s, path+'/Base', GLASS_R, 0., GLASS_FLOOR, mat)
+        _ring(s, path, GLASS_R_IN, GLASS_R-GLASS_R_IN, 0., GLASS_RIM, mat, n=sides)
+        P.body(s.GetPrimAtPath(path), GLASS_KG)
 
 
 def build(stage, mat):
@@ -167,10 +173,7 @@ def build(stage, mat):
         _annulus(s, path, NECK_R_IN, BOTTLE_R, BODY_TOP+.0015, .003, mat)
         _ring(s, path+'/Neck', NECK_R_IN, .0025, BODY_TOP, MOUTH_Z, mat, n=16)
         P.body(s.GetPrimAtPath(path), BOTTLE_KG, com=(0., 0., .13))
-    for path in GLASSES:
-        _disc(s, path+'/Base', GLASS_R, 0., GLASS_FLOOR, mat)
-        _ring(s, path, GLASS_R_IN, GLASS_R-GLASS_R_IN, 0., GLASS_RIM, mat)
-        P.body(s.GetPrimAtPath(path), GLASS_KG)
+    build_glasses(s, mat)
     ps = particleUtils.add_physx_particle_system(
         s, FLUID, simulation_owner=Sdf.Path('/World/Physics'), particle_contact_offset=PCO, contact_offset=PCO,
         rest_offset=.99*.6*PCO, fluid_rest_offset=.99*.6*PCO, solid_rest_offset=.99*.6*PCO, max_velocity=3.,
@@ -220,7 +223,6 @@ class Oracle:
     # ------------------------------------------------------------------ world
     def setup(self, world, stage):
         import carb
-        from isaacsim.core.prims import RigidPrim
         pc = world.get_physics_context()
         pc.enable_gpu_dynamics(True)
         pc.set_broadphase_type('GPU')
@@ -228,34 +230,32 @@ class Oracle:
         spec = self.task.spec  # the seed's layout, before the reset
         cola = UsdGeom.Points(stage.GetPrimAtPath(COLA))
         pts = np.asarray(cola.GetPointsAttr().Get(), float)
-        for b, (path, xy) in enumerate(zip(BOTTLES, BOTTLE_XY)):
+        for b, xy in enumerate(BOTTLE_XY):
             off = spec.offset(('bottle_left', 'bottle_right')[b])
-            P.shift(stage.GetPrimAtPath(path), off, xy)
             inside = np.hypot(pts[:, 0]-xy[0], pts[:, 1]-xy[1]) < BOTTLE_R  # its cola moves with it
             pts[inside, :2] += off[:2]
         cola.GetPointsAttr().Set(Vt.Vec3fArray.FromNumpy(pts.astype(np.float32)))
+        self.points = cola
+        self.setup_containers(world, stage)
+
+    def setup_containers(self, world, stage):
+        from isaacsim.core.prims import RigidPrim
+
+        spec = self.task.spec
+        for path, xy, key in zip(BOTTLES, BOTTLE_XY, ('bottle_left', 'bottle_right')):
+            P.shift(stage.GetPrimAtPath(path), spec.offset(key), xy)
         for j, (path, xy) in enumerate(zip(GLASSES, GLASS_XY)):
             P.shift(stage.GetPrimAtPath(path), spec.offset(f'glass{j+1}'), xy)
         jaws = JAWS['Left']+JAWS['Right']
         self.bottles = world.scene.add(RigidPrim(BOTTLES, name='bottles', reset_xform_properties=False, track_contact_forces=True,
                                                  contact_filter_prim_paths_expr=[jaws]*2, max_contact_count=1024))
         self.glasses = world.scene.add(RigidPrim(GLASSES, name='glasses', reset_xform_properties=False))
-        self.points = UsdGeom.Points(stage.GetPrimAtPath(COLA))
 
     def _count(self, t):
         P_ = np.asarray(self.points.GetPointsAttr().Get(), float)
-        glass_ml, bottle_ml = [], []
         free = np.ones(len(P_), bool)
-        for j in range(6):
-            rel = self.gr[j].inv().apply(P_-self.gp[j])
-            inside = (rel[:, 0]**2+rel[:, 1]**2 < GLASS_R_IN**2) & (rel[:, 2] > GLASS_FLOOR-.003) & (rel[:, 2] < GLASS_RIM)
-            glass_ml.append(float(inside.sum())*ML)
-            free &= ~inside
-        for b in range(2):
-            rel = self.br[b].inv().apply(P_-self.bp[b])
-            inside = (rel[:, 0]**2+rel[:, 1]**2 < (BOTTLE_R_IN+.002)**2) & (rel[:, 2] > -.002) & (rel[:, 2] < MOUTH_Z+.002)
-            bottle_ml.append(float(inside.sum())*ML)
-            free &= ~inside
+        glass_ml = container_volumes(P_, free, self.gp, self.gr, GLASS_R_IN, GLASS_FLOOR-.003, GLASS_RIM, ML)
+        bottle_ml = container_volumes(P_, free, self.bp, self.br, BOTTLE_R_IN+.002, -.002, MOUTH_Z+.002, ML)
         spilled = free & (P_[:, 2] < H+.012)
         air = free & ~spilled
         left = P_[:, 0] < .30  # each arm pours on its own half of the row
@@ -273,28 +273,29 @@ class Oracle:
         self.t = t
         p, q = self.bottles.get_world_poses()
         self.bp = np.asarray(p)
-        self.br = [R.from_quat([x[1], x[2], x[3], x[0]]) for x in np.asarray(q)]
+        self.br = R.from_quat(np.asarray(q)[:, [1, 2, 3, 0]])
         f = np.linalg.norm(np.asarray(self.bottles.get_contact_force_matrix(dt=dt)), axis=-1)  # (2, [LP, LN, RP, RN])
         self.jaw = {side: f[ARMS.index(side), 2*k:2*k+2] for k, side in enumerate(ARMS)}
         gp, gq = self.glasses.get_world_poses()
         self.gp = np.asarray(gp)
-        self.gr = [R.from_quat([x[1], x[2], x[3], x[0]]) for x in np.asarray(gq)]
+        self.gr = R.from_quat(np.asarray(gq)[:, [1, 2, 3, 0]])
         if 'glass0' not in G:
             G['glass0'] = self.gp.copy()
         if t-self.counts_t >= .02-1e-9 or not hasattr(self, 'vol'):  # particle counts at 50 Hz
             self._count(t)
             self.counts_t = t
-        self.tilt = [float(np.degrees(np.arccos(np.clip(r.apply([0, 0, 1.])[2], -1, 1)))) for r in self.br]
-        self.mouth = [self.bp[b]+self.br[b].apply([0, 0, MOUTH_Z]) for b in range(2)]
-        gtilt = [float(np.degrees(np.arccos(np.clip(r.apply([0, 0, 1.])[2], -1, 1)))) for r in self.gr]
+        axes = self.br.as_matrix()[:, :, 2]
+        self.tilt = np.degrees(np.arccos(np.clip(axes[:, 2], -1, 1))).tolist()
+        self.mouth = self.bp+axes*MOUTH_Z
+        gtilt = np.degrees(np.arccos(np.clip(self.gr.as_matrix()[:, 2, 2], -1, 1))).tolist()
         upright = tuple(bool(gtilt[j] < 20. and np.linalg.norm(self.gp[j][:2]-G['glass0'][j][:2]) < .03 and self.gp[j][2] > H-.02)
                         for j in range(6))
         f_all = [float(f[b].max()) for b in range(2)]
         down = [bool(f_all[b] < .5 and self.tilt[b] < 5. and abs(self.bp[b][2]-H) < .006) for b in range(2)]
         dropped = [bool(self.bp[b][2] < H-.03 or (self.tilt[b] > 30. and f_all[b] < .5)) for b in range(2)]
         v = self.vol
-        self.row = dict(bottle_pos=self.bp.tolist(), bottle_quat_xyzw=[r.as_quat().tolist() for r in self.br], bottle_tilt_deg=self.tilt,
-                        mouth=[m.tolist() for m in self.mouth], jaw_contact_N={k: x.tolist() for k, x in self.jaw.items()},
+        self.row = dict(bottle_pos=self.bp.tolist(), bottle_quat_xyzw=self.br.as_quat().tolist(), bottle_tilt_deg=self.tilt,
+                        mouth=self.mouth.tolist(), jaw_contact_N={k: x.tolist() for k, x in self.jaw.items()},
                         bottle_jaw_N=f_all, glass_pos=self.gp.tolist(), glass_tilt_deg=gtilt, outflow_ml_s=list(self.flow), **v)
         return dict(glass_ml=tuple(v['glass_ml']), bottle_ml=tuple(v['bottle_ml']), spilled_ml=v['spilled_ml'], air_ml=v['air_ml'],
                     bottle_released_upright=tuple(down), bottle_dropped=tuple(dropped), glass_upright=upright)

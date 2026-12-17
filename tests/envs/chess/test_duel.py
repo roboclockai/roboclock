@@ -196,3 +196,58 @@ def test_white_deadline_still_counts_from_blacks_press():
     assert t.turn_results[1]["latency"] > t.spec.deadline
     assert not t.turn_results[1]["temporal_success"]
     assert "1:deadline_missed" in t.violations
+
+
+def test_batched_chess_reads_match_individual_bodies_and_reset_grasp_dwell():
+    from types import SimpleNamespace
+
+    from roboclock.envs.sports.chess.backend import DuelBackend
+    from roboclock.physics.contacts import GraspTracker
+
+    # Contact views can order buttons and pieces differently on either robot.
+    names = ["opponent", "piece_e7", "robot"]
+    xyz = np.array([[0.1, 0, 0.9], [0, 0, 1.0], [0, 0, 0.99]])
+    quat = np.tile([1., 0., 0., 0.], (3, 1))
+    velocity = np.arange(18).reshape(3, 6) * 0.001
+    forces = np.zeros((3, 5, 3))
+    forces[1, 3, 2] = 1
+    forces[2, 0, 2] = 1
+    view = SimpleNamespace(
+        prim_paths=["/World/" + name for name in names],
+        get_world_poses=lambda: (xyz, quat),
+        get_velocities=lambda: velocity,
+        get_contact_force_matrix=lambda dt: forces,
+    )
+    black = SimpleNamespace(
+        prim_paths=view.prim_paths[::-1], get_contact_force_matrix=lambda dt: forces[::-1]
+    )
+    rig = SimpleNamespace(pose=lambda side: (xyz[1], quat[1]), width=lambda side: 0.02)
+
+    def body(i):
+        return SimpleNamespace(
+            get_world_pose=lambda: (xyz[i], quat[i]),
+            get_linear_velocity=lambda: velocity[i, :3],
+            get_angular_velocity=lambda: velocity[i, 3:],
+        )
+
+    def backend(batched):
+        b = DuelBackend(None, load_config())
+        b.batch_reads = batched
+        b.contacts, b.black_contacts = view, black
+        b.rig = b.opponent_rig = rig
+        b.active_side, b.opponent_active_side = "right", "left"
+        b.previous_tool = b.previous_black = None
+        b.grasps, b.black_grasps = GraspTracker(), GraspTracker()
+        b.objects = {"piece_e7": body(1)}
+        b.buttons = {"robot": body(2), "opponent": body(0)}
+        b.button_rest = {key: np.array([0, 0, 1.]) for key in b.buttons}
+        b.task = SimpleNamespace(expected={"piece_e7": "e6"})
+        return b
+
+    original, fast = backend(False), backend(True)
+    for force, held in [(1, False), (0, False), (1, False), (1, True)]:
+        forces[1, :2, 0] = [force, -force]
+        states = fast.measure_both(0.02)
+        np.testing.assert_equal(states, original.measure_both(0.02))
+        for side in ("white", "black"):
+            assert states[side]["objects"]["piece_e7"]["grasped"] == held

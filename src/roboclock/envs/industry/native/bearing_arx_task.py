@@ -112,7 +112,7 @@ class BearingARXScene:
         ph = PhysxSchema.PhysxRigidBodyAPI.Apply(root)
         ph.CreateEnableCCDAttr(True)
         ph.CreateAngularDampingAttr(2.0)
-        ph.CreateLinearDampingAttr(0.0)
+        self.bearing_drag = ph.CreateLinearDampingAttr(0.0)
         # 250 Hz contact stability (robodojo_rig physics rate); optional, declared in the spec.
         if resolved.get('bearing_max_depenetration_m_s') is not None:
             ph.CreateMaxDepenetrationVelocityAttr(resolved['bearing_max_depenetration_m_s'])
@@ -230,7 +230,7 @@ class BearingARXScene:
         self.readback = NativeReadbackAudit(self.world, [self.bearing], 'bearing_native_readback')
         self.readback_checks = self.readback.checks
         c.sign('BearingHMI', 'UPSTREAM HOLD', [0.68, 1.13, 1.35], [0.92, 0.1])
-        self.display = StatusDisplay(c, 'BearingHMI', {'hold': 'UPSTREAM HOLD', 'rolling': 'ROLLING / ARREST <=3 s', 'arrested': 'ARREST VERIFIED / RECOVER', 'complete': 'RECOVERED / REWORK'})
+        self.display = StatusDisplay(c, 'BearingHMI', {'hold': 'UPSTREAM HOLD', 'rolling': f"ROLLING / ARREST <={self.resolved['response_deadline_s']:g} s", 'arrested': 'ARREST VERIFIED / RECOVER', 'complete': 'RECOVERED / REWORK'})
         self.world.reset()
         self.dual.initialize()
         self.initial_joint_positions = {}
@@ -305,8 +305,11 @@ class BearingARXScene:
             self.outfeed.step(o)
         release = t >= self.resolved['gate_release_s'] and (self.outfeed is None or self.outfeed.ready)
         self.gate.apply_action(ArticulationAction(joint_positions=np.array([0.15 if release else 0.0])))
-        if release:
-            self.events.setdefault('gate_open_command_s', t)
+        if release and 'gate_open_command_s' not in self.events:
+            # Only damp the downhill roll. Drag on the conveyor can prevent gate arrival.
+            if 'rolling_drag' in self.resolved:
+                self.bearing_drag.Set(self.resolved['rolling_drag'])
+            self.events['gate_open_command_s'] = t
         if release and o['gate_lift_m'] > 0.10:
             self.events.setdefault('gate_clear_s', t)
 
@@ -316,7 +319,10 @@ class BearingARXScene:
     @property
     def detail(self):
         response = self.events.get('response_s')
-        return 'Arrest deadline3s | Recovery to rework tray' if response is None else f'Arrest response {response:.3f}s /3s | Native contact recovery'
+        limit = self.resolved['response_deadline_s']
+        if response is None:
+            return f'Arrest deadline {limit:g}s | Recovery to rework tray'
+        return f'Arrest response {response:.3f}s / {limit:g}s | Native contact recovery'
 
     def observe(self):
         self.readback.check(float(self.world.current_time))
@@ -337,7 +343,7 @@ class BearingARXScene:
         if self.entry_at is None and points[:, 0].max() >= self.resolved['zone_x_m'][0]:
             self.entry_at = t
             self.events['zone_entry_s'] = t
-            self.cue_state = 'ROLLING / ARREST <=3 s'
+            self.cue_state = f"ROLLING / ARREST <={self.resolved['response_deadline_s']:g} s"
             self.display.set('rolling')
         return dict(time_s=t, tool_position=self._tool_cache[self.active_side]['tool_position'], active_side=self.active_side, tools_world=self._tool_cache, tool_readback_time_s=self._last_tool_readback_s, bearing_position=p.tolist(), bearing_rotation=R.tolist(), bounds_min_m=points.min(0).tolist(), bounds_max_m=points.max(0).tolist(), linear_velocity=self.bearing.get_linear_velocity().tolist(), angular_velocity=self.bearing.get_angular_velocity().tolist(), finger_forces_N=forces, native_finger_contact_samples={key: value for key, value in self.contacts.contact_samples.items() if self.contacts.interval.get(key, 0) > 0}, tray_support_N=self.contacts.force(BEARING, '/World/Recovery/ReworkTray'), tray_touching=any((v['active'] and BEARING in v['actors'] and any((a.startswith('/World/Recovery/ReworkTray') for a in v['actors'])) for v in self.contacts.active.values())), lane_support_N=self.contacts.force(BEARING, '/World/Return/GravityLane'), lane_touching=any((v['active'] and BEARING in v['actors'] and any((a.startswith('/World/Return/GravityLane') for a in v['actors'])) for v in self.contacts.active.values())), gate_support_N=self.contacts.force(BEARING, '/World/HoldingGate/plate'), gate_lift_m=float(self.gate.get_joint_positions()[0]), zone_entry_s=self.entry_at, first_hand_contact_s=self.first_hand_at, cue_state=self.cue_state, indicator_state=self.outfeed.state if self.outfeed else None, machine_outfeed_ready=self.outfeed.ready if self.outfeed else None, review_camera_eye=self.outfeed.camera_eye.tolist() if self.outfeed and self.outfeed.camera_eye is not None else None, review_camera_target=self.outfeed.camera_target.tolist() if self.outfeed and self.outfeed.camera_target is not None else None, unexpected_contacts=self.contacts.unexpected.copy())
 

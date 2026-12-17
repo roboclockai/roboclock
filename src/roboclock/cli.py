@@ -3,6 +3,7 @@
 import argparse
 import importlib.util
 import json
+import math
 import os
 import platform
 import shutil
@@ -14,11 +15,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from roboclock.config import load_config
-from roboclock.envs.registry import create_env, environment_names, get_environment, import_symbol
+from roboclock.envs.registry import (
+    BUILTIN_DOMAINS,
+    create_env,
+    environment_names,
+    get_environment,
+    import_symbol,
+)
 from roboclock.envs.start_pose import START_POSES
 from roboclock.evaluation.evaluator import (
     INFERENCE_LATENCY_MODES,
     TIME_MODELS,
+    default_time_model,
     episode_plan,
     evaluate,
 )
@@ -34,6 +42,13 @@ def _selection(value, choices):
     if unknown:
         raise ValueError(f"Unknown selection: {', '.join(sorted(unknown))}")
     return selected
+
+
+def _time_model(value):
+    # Keep old streaming commands reproducible without listing a third user choice.
+    if value not in TIME_MODELS:
+        raise argparse.ArgumentTypeError("choose block or concurrent")
+    return value
 
 
 def main(argv=None):
@@ -104,6 +119,19 @@ def main(argv=None):
         if name == "eval":
             cmd.add_argument("--policy", default="hold")
             cmd.add_argument(
+                "--workers", type=int, default=1,
+                help="Run independent episodes in this many simulator processes (default: 1)",
+            )
+            cmd.add_argument(
+                "--realtime-env", action="store_true",
+                help="Use lightweight cameras and pace simulation at up to 1x wall time. "
+                "Keeps the selected policy, latency and time model.",
+            )
+            cmd.add_argument(
+                "--teleop-realtime", action="store_true",
+                help="Interactive teleop: lighter renderer, smaller wrist images",
+            )
+            cmd.add_argument(
                 "--policy-hz",
                 type=float,
                 help="Policy rate; must divide the 50 Hz control rate (default: 50, also 25)",
@@ -126,11 +154,11 @@ def main(argv=None):
             )
             cmd.add_argument(
                 "--time-model",
-                choices=tuple(TIME_MODELS),
-                default="block",
-                help="block: the robot holds its targets while the policy computes, then acts "
-                "(default); streaming: observations every policy period, the robot keeps "
-                "executing the previous actions while the policy computes",
+                type=_time_model,
+                metavar="{block,concurrent}",
+                help="Models default to concurrent to overlap inference and simulation when "
+                "latency permits. Use block to wait for inference and replay the delay "
+                "under held targets (default for hold, oracle and teleop).",
             )
             cmd.add_argument("--output", type=Path)
         if name == "smoke":
@@ -145,6 +173,16 @@ def main(argv=None):
             cmd.add_argument("--images", action="store_true")
             cmd.add_argument("--rack-probes", action="store_true")
     args = parser.parse_args(argv)
+    if args.command == "eval":
+        if args.time_model is None:
+            args.time_model = default_time_model(args.policy)
+        if (args.realtime_env or args.teleop_realtime) and args.env not in BUILTIN_DOMAINS:
+            parser.error("Real-time rendering requires a built-in domain")
+        if args.teleop_realtime and args.policy != "roboclock.policies.teleop:make":
+            parser.error("--teleop-realtime requires --policy roboclock.policies.teleop:make")
+        # The interactive controller already owns its own clock and frame budget.
+        if args.realtime_env and args.policy == "roboclock.policies.teleop:make":
+            args.teleop_realtime, args.realtime_env = True, False
     try:
         if args.command == "envs":
             for name in environment_names():
@@ -244,8 +282,6 @@ def main(argv=None):
                     )
             print(json.dumps(aggregate(rows), indent=2, allow_nan=False))
             return 0
-        import math
-
         spec = get_environment(args.env)
         if args.command in ("render", "validate"):
             args.output = args.output or Path("results") / args.env / (
@@ -276,6 +312,8 @@ def main(argv=None):
             # D = L + delta. The episode records all three (roboclock.evaluation.ablations).
             args.control_delay = [budget + args.interface_delay for budget in budgets]
         tasks = _selection(args.task, task_registry(args.env))
+        from roboclock.practice import canonical_difficulty
+        args.difficulty = ",".join(dict.fromkeys(map(canonical_difficulty, args.difficulty.split(","))))
         difficulties = _selection(args.difficulty, spec.difficulties)
         if args.command in ("smoke", "render") and (len(tasks) != 1 or len(difficulties) != 1):
             raise ValueError("smoke/render require exactly one task and difficulty")
@@ -298,97 +336,118 @@ def main(argv=None):
                 sampled.append({**item, "spec": asdict(task.spec)})
             print(json.dumps({"episodes": len(plan), "plan": sampled}, indent=2))
             return 0
-        with import_symbol(spec.runtime_factory)(
-            headless=not args.gui,
-            renderer=load_config(args.config, environment=args.env)["visuals"].get(
-                "renderer", "RaytracedLighting"
-            ),
-        ) as runtime:
-            env = create_env(
-                args.env,
-                tasks[0],
-                difficulties[0],
-                runtime=runtime,
-                config_path=args.config,
-                asset_catalog=args.asset_catalog,
-                depth=args.depth,
-                oracle=getattr(args, "oracle", False),
-                **({"start_pose": args.start_pose} if args.start_pose else {}),
-            )
-            try:
-                if args.command == "smoke":
-                    if args.steps < 1:
-                        raise ValueError("--steps must be positive")
-                    obs, _ = env.reset(seed=args.seed_start)
-                    for _ in range(args.steps):
-                        if env.done:
-                            break
-                        obs, *_ = env.step(obs["joint_positions"])
-                    if not env.observation_space.contains(obs):
-                        raise RuntimeError("Simulator observation does not match observation_space")
-                    print(
-                        json.dumps(
-                            {
-                                "smoke": "passed",
-                                "environment": env.environment_id,
-                                "rgb_shape": list(obs["rgb"].shape),
-                                "physics_steps": env.task.steps,
-                                "sim_time": env.task.time,
-                            }
-                        )
-                    )
-                elif args.command == "render":
-                    from roboclock.evaluation.validation import export_render
+        if args.command == "eval":
+            if args.workers < 1:
+                raise ValueError("--workers must be positive")
+            run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "_" + uuid.uuid4().hex[:8]
+            args.output = args.output or Path("results") / args.env / run_id
+            args.workers = min(args.workers, len(plan))
+            if args.workers > 1:
+                from roboclock.evaluation.parallel import evaluate_parallel
 
-                    env.reset(seed=args.seed_start)
-                    print(export_render(env, args.output, usd=args.usd).resolve())
-                elif args.command == "validate":
-                    from roboclock.evaluation.validation import validate_physics
-
-                    if not math.isfinite(args.seconds) or args.seconds <= 0:
-                        raise ValueError("--seconds must be finite and positive")
-                    result = validate_physics(
-                        env,
-                        plan,
-                        args.output,
-                        seconds=args.seconds,
-                        controller=not args.passive,
-                        images=args.images,
-                        rack_probes=args.rack_probes,
-                    )
-                    print(
-                        json.dumps(
-                            {k: v for k, v in result.items() if k not in ("config", "plan")},
-                            indent=2,
-                        )
-                    )
-                    if result["physics_checks_passed"] != result["episodes"]:
-                        runtime.exit_code = 1
-                        return 1
-                else:
-                    run_id = (
-                        datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-                        + "_"
-                        + uuid.uuid4().hex[:8]
-                    )
-                    output = args.output or Path("results") / args.env / run_id
-                    result = evaluate(
-                        env,
-                        plan,
-                        args.policy,
-                        output,
-                        inference_latency=args.inference_latency,
-                        policy_hz=args.policy_hz,
-                        time_model=args.time_model,
-                        model_speeds=args.model_speeds,
-                    )
-                    print(json.dumps(result["overall"], indent=2))
-                    print(f"Results: {output.resolve()}")
-            finally:
-                env.close()
-        return 0
+                result = evaluate_parallel(args, plan, _run_simulator)
+                print(json.dumps(result["overall"], indent=2))
+                print(f"Results: {args.output.resolve()}")
+                return 0
+        return _run_simulator(args, plan)
     except (ValueError, RuntimeError, OSError) as exc:
         parser.exit(2, f"roboclock: {exc}\n")
+
+
+def _run_simulator(args, plan):
+    """Own the simulator on the main thread of this process."""
+    spec = get_environment(args.env)
+    realtime = getattr(args, "teleop_realtime", False)
+    with import_symbol(spec.runtime_factory)(
+        headless=not args.gui,
+        renderer=load_config(args.config, environment=args.env)["visuals"].get(
+            "renderer", "RaytracedLighting"
+        ),
+    ) as runtime:
+        env = create_env(
+            args.env,
+            plan[0]["task_id"],
+            plan[0]["difficulty"],
+            runtime=runtime,
+            config_path=args.config,
+            asset_catalog=args.asset_catalog,
+            depth=args.depth,
+            **({"teleop_realtime": True} if realtime else {}),
+            **({"realtime_env": True} if getattr(args, "realtime_env", False) else {}),
+            oracle=getattr(args, "oracle", False),
+            **({"start_pose": args.start_pose} if args.start_pose else {}),
+        )
+        try:
+            if args.command == "smoke":
+                if args.steps < 1:
+                    raise ValueError("--steps must be positive")
+                obs, _ = env.reset(seed=args.seed_start)
+                for _ in range(args.steps):
+                    if env.done:
+                        break
+                    obs, *_ = env.step(obs["joint_positions"])
+                if not env.observation_space.contains(obs):
+                    raise RuntimeError("Simulator observation does not match observation_space")
+                print(
+                    json.dumps(
+                        {
+                            "smoke": "passed",
+                            "environment": env.environment_id,
+                            "rgb_shape": list(obs["rgb"].shape),
+                            "physics_steps": env.task.steps,
+                            "sim_time": env.task.time,
+                        }
+                    )
+                )
+            elif args.command == "render":
+                from roboclock.evaluation.validation import export_render
+
+                env.reset(seed=args.seed_start)
+                print(export_render(env, args.output, usd=args.usd).resolve())
+            elif args.command == "validate":
+                from roboclock.evaluation.validation import validate_physics
+
+                if not math.isfinite(args.seconds) or args.seconds <= 0:
+                    raise ValueError("--seconds must be finite and positive")
+                result = validate_physics(
+                    env,
+                    plan,
+                    args.output,
+                    seconds=args.seconds,
+                    controller=not args.passive,
+                    images=args.images,
+                    rack_probes=args.rack_probes,
+                )
+                print(
+                    json.dumps(
+                        {k: v for k, v in result.items() if k not in ("config", "plan")},
+                        indent=2,
+                    )
+                )
+                if result["physics_checks_passed"] != result["episodes"]:
+                    runtime.exit_code = 1
+                    return 1
+            else:
+                result = evaluate(
+                    env,
+                    plan,
+                    "roboclock.policies.teleop.policy:make_realtime" if realtime else args.policy,
+                    args.output,
+                    inference_latency=args.inference_latency,
+                    policy_hz=args.policy_hz,
+                    time_model=args.time_model,
+                    model_speeds=args.model_speeds,
+                )
+                if args.workers == 1:
+                    print(json.dumps(result["overall"], indent=2))
+                    print(f"Results: {args.output.resolve()}")
+        finally:
+            env.close()
+            # Kit fast shutdown can bypass Python's atexit handlers.
+            client = sys.modules.get("roboclock.envs.lab.policies.xpolicylab")
+            if client is not None and args.command == "eval":
+                client.close_connections()
+    return 0
 
 
 if __name__ == "__main__":

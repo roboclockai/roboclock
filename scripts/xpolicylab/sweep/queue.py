@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 out_dir, queue_file = sys.argv[1], sys.argv[2]
 model = sys.argv[3] if len(sys.argv) > 3 else None
@@ -30,6 +31,31 @@ if os.environ.get("JOBS_FILE"):
             sys.exit(f"queue.py: bad JOBS_FILE line (want MODEL ENV TASK SEED): {line.strip()}")
         if fields[0] == model:
             listed.add((fields[1], fields[2], int(fields[3])))
+
+# Older sweeps always used the block model. Reject mixing schedules on resume,
+# including completed episodes outside the current task/seed selection.
+schedule = os.environ.get("TIME_MODEL", "concurrent")
+expected = {
+    "block": "block_and_replay",
+    "streaming": "streaming",
+    "concurrent": "streaming_concurrent",
+}[schedule]
+latency = os.environ.get("LATENCY", "measured" if schedule == "concurrent" else "zero")
+delay = float(os.environ.get("CONTROL_DELAY", "0" if latency == "zero" else "0.02"))
+realtime = os.environ.get("REALTIME_ENV", "0") == "1"
+for prior in Path(out_dir).glob("*/episodes.jsonl"):
+    with prior.open(encoding="utf-8") as stream:
+        first_row = stream.readline()
+    if not first_row:
+        continue
+    row = json.loads(first_row)
+    if row.get("realtime_env", False) != realtime:
+        sys.exit(f"queue.py: {prior} uses another REALTIME_ENV. Choose a different SWEEP_ROOT.")
+    if row.get("time_model", "block_and_replay") != expected:
+        sys.exit(f"queue.py: {prior} uses another time model. Choose a different SWEEP_ROOT.")
+    if row.get("inference_latency_mode", "zero") != latency or row.get("control_delay", 0) != delay:
+        sys.exit(f"queue.py: {prior} uses another LATENCY or CONTROL_DELAY. Choose a different SWEEP_ROOT.")
+
 jobs = []
 for env in os.environ["ENVS"].split():
     if tasks and not any(t.startswith(env + ":") for t in tasks):

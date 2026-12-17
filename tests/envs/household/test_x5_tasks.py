@@ -257,6 +257,14 @@ def test_b1_overflow_loss(close_at, overflow_l, ok):
     assert m["temporal_success"] is ok and (m["manipulation_success"] or not ok)
 
 
+@pytest.mark.parametrize("level,seconds", [("easy", 20.15), ("medium", 3.67), ("hard", 2.41)])
+def test_b1_full_open_surge_window(level, seconds):
+    task = make_task("B1", level, 0)
+    run(task, lambda t: dict(lever_opening=1.0, hand_on_lever=False))
+    assert "overflow_limit" in task.violations
+    assert task.time - task.events["event"] == pytest.approx(seconds, abs=DT)
+
+
 def test_b1_surge_requires_reaction_after_event():
     task = make_task("B1", "medium", 0)
     assert task.inflow() == pytest.approx(0.025)
@@ -670,12 +678,12 @@ def test_c3_stall_stop():
     assert late["elapsed_time"] == pytest.approx(fourth + TP.stall_window(t_o, 6), abs=DT)
 
 
-def test_c_batch_tasks_identical_across_difficulties():
+def test_c_batch_layout_and_instructions_shared_across_difficulties():
     from roboclock.evaluation import throughput as TP
 
     for tid in ("C2", "C3"):
         specs = {d: make_task(tid, d, 4).spec for d in ("easy", "medium", "hard")}
-        assert {dataclasses.replace(s, difficulty="medium") for s in specs.values()} == {specs["medium"]}
+        assert {dataclasses.replace(s, difficulty="medium", max_time=specs["medium"].max_time) for s in specs.values()} == {specs["medium"]}
         assert specs["hard"].max_time == pytest.approx(TP.horizon(TP.oracle_time("household", tid)))
         assert specs["hard"].time_scale == 1.0
         texts = {make_task(tid, d, 4).gen_instruction() for d in ("easy", "medium", "hard")}
@@ -902,3 +910,47 @@ def test_scene_and_sim_modules_exist():
     for row in CATALOG["tasks"]:
         assert importlib.util.find_spec(row["scene"]) is not None
         assert importlib.util.find_spec(row["module"].rsplit(".", 1)[0] + ".sim") is not None
+
+
+@pytest.mark.parametrize("first,second,expected", [(1.5, 4, True), (5, 6, False), (1, 1, False)])
+def test_easy_sugar_after_second_pour(first, second, expected):
+    task = make_task("A1", "easy", 0)
+
+    def script(time):
+        if time < first + 4.5:
+            return a1_script(first, start=2)(time)
+        return a1_script(second, start=first + 6)(time)
+
+    result = run(task, script)
+    assert result["joint_success"] is expected
+    assert result["sugar_g"] == pytest.approx(task.glass_g, abs=0.05)
+
+
+@pytest.mark.parametrize("final,expected", [(0, False), (180, True)])
+def test_easy_pancake_must_stay_flipped(final, expected):
+    task = make_task("A3", "easy", 0)
+
+    def script(time):
+        return dict(
+            pancake_on_pan=time < 49 or time >= 52,
+            pancake_rotation_deg=0. if time < 50 else 180. if time < 51 else final,
+            pancake_in_pan_released=time >= 52,
+            turner_clear=time >= 52,
+        )
+
+    result = run(task, script, until=56)
+    assert result["temporal_success"] and result["joint_success"] is expected
+
+
+@pytest.mark.parametrize("level,count,moved,early", [
+    ("easy", 1, False, False), ("easy", 13, False, True),
+    ("easy", 1, True, True), ("medium", 1, False, True),
+])
+def test_surge_graze_cannot_close_or_earn_contact(level, count, moved, early):
+    task = make_task("B1", level, 0)
+    task.update(dict(hand_on_lever=True, lever_opening=0.8 if moved else 1.0))
+    for _ in range(count):
+        task.advance(0.004)
+    assert ("pre_event_action" in task.physical_failures) is early
+    if level == "easy":
+        assert "first_contact" not in task.events

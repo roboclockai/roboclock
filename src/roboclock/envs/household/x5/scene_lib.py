@@ -359,6 +359,39 @@ def kitchen(stage, hide_island=True):
                 note='native lights disabled; joints/physics APIs removed by static overrides')
 
 
+def preview_kitchen(stage, folder, *, compact=False):
+    """Keep the static room out of per-tick traversal in interactive previews."""
+    # The overrides from kitchen() have to live inside the referenced layer.
+    # Instancing the raw source would discard overrides on its descendants,
+    # including the disabled collision APIs. Keep the placement on a child.
+    path = folder/'kitchen.usda'
+    layer = Usd.Stage.CreateNew(str(path))
+    UsdGeom.SetStageMetersPerUnit(layer, 1.)
+    UsdGeom.SetStageUpAxis(layer, 'Z')
+    UsdGeom.Xform.Define(layer, '/World')
+    info = kitchen(layer)
+    if compact:
+        # C2 only uses the island. Keep the room shell and fittings behind
+        # the glasses, and skip distant decor in the interactive preview.
+        keep = {'Kitchen_Wall001', 'Kitchen_Floor', 'Kitchen_Ground', 'Plane', 'Looks',
+                'Stovetop012_01', 'Pot057', 'Kitchen_Cabinet002', 'RangeHood015'}
+        room = layer.GetPrimAtPath('/World/Kitchen')
+        for child in list(room.GetChildren()):
+            if child.GetName() not in keep:
+                info['hidden_children'].append(child.GetName())
+                child.SetActive(False)
+    # The background refrigerator's door graph targets lights disabled by
+    # kitchen(). Task appliances and the counter are authored outside this room.
+    inactive = [p for p in layer.Traverse() if p.GetTypeName() in ('OmniGraph', 'PhysicsCollisionGroup')]
+    for prim in inactive:
+        prim.SetActive(False)
+    layer.GetRootLayer().Save()
+    backdrop = UsdGeom.Xform.Define(stage, '/World/Backdrop').GetPrim()
+    backdrop.GetReferences().AddReference('./kitchen.usda', '/World')
+    backdrop.SetInstanceable(True)
+    return dict(info, instance='./kitchen.usda')
+
+
 def lights(stage, interior=()):
     dome = UsdLux.DomeLight.Define(stage, '/World/Lights/Dome')
     dome.CreateIntensityAttr(850.)

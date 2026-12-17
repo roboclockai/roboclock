@@ -17,6 +17,8 @@ def head_contacts(
     head_offset=0.125,
 ):
     points = np.asarray(points).reshape(-1, 3)
+    if not len(points):
+        return 0.0, points
     forces = np.abs(np.asarray(forces).reshape(-1))
     local = (points - np.asarray(position)) @ rotation_matrix(orientation)
     relative = local - np.array([0, 0, -head_offset])

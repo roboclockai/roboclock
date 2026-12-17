@@ -10,8 +10,12 @@ build/
 dist/
 .DS_Store
 
+# Local development notes and Skydive site drafts
+/docs/develop/
+
 # Run outputs
 results/
+/web_result/
 /plan.json
 /data/
 

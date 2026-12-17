@@ -195,9 +195,12 @@ class VPP2Policy:
             self.rate_checked = np.isfinite(step)
         self.previous_time = now
 
+    def will_query(self, observation):
+        return (self.frame + 1) % self.replan == 0
+
     def act(self, observation):
+        due = self.will_query(observation)
         self.frame += 1
-        due = self.frame % self.replan == 0
         self.check_rate(observation)
         # Packing reads the camera images, which renders them; build the request first so the
         # logged round trip is transport plus server time only.

@@ -36,6 +36,26 @@ def onset(b,t):
     assert t.event_time==4.3
 
 
+@pytest.mark.parametrize("latency,passed", [(9., True), (11.9, True), (12.1, False)])
+def test_practice_still_requires_catch_before_deadline_then_release_on_hooks(latency, passed):
+    from roboclock import practice
+    from roboclock.envs.sports.tasks import make_task
+
+    with practice.session("sports", "B3"):
+        workflow = make_task("B3", "easy", 0).native_config
+    b = SimpleNamespace(config=workflow, time=0., human_effort=SimpleNamespace(released=False))
+    t = BenchPress(b)
+    onset(b, t)
+    c = t.c
+    assert c["catch_deadline"] == 12 and c["bench_timeout"] == 45
+    for offset in (0, .08):
+        step(b, t, t.event_time + latency + offset, forces=(1, 1, 1, 1), gaps=(.028, .028))
+    assert t.catch_time and not t.result()["physical_success"]
+    for now in (19., 19.6):
+        step(b, t, now, z=c["rack_height"], x=c["rack_x"], support={"RackLeft": 6, "RackRight": 6})
+    assert t.result()["physical_success"] and t.result()["success"] == passed
+
+
 def test_normal_lowering_after_lockout_is_not_exhaustion():
     b,t=setup()
     step(b,t,3.9,z=.86)

@@ -73,7 +73,10 @@ def test_the_episode_length_is_one_across_tiers(condition, tmp_path):
         spec = ab.resolved_spec(
             condition.environment, condition.task_id, tier.difficulty, 0, config
         )
-        lengths.add(round(float(spec.get("max_time") or spec.get("budget_s")), 6))
+        if condition.key == "lab/C2" and tier.difficulty == "easy":
+            assert spec["max_time"] == pytest.approx(1.25 * 18 * spec["num_samples"])
+        else:
+            lengths.add(round(float(spec.get("max_time") or spec.get("budget_s")), 6))
     assert len(lengths) == 1, f"{condition.key}: episode lengths {lengths}"
 
 
