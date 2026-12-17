@@ -259,9 +259,10 @@ class ToolBackend(SportsBackend):
         normal_forces, points, _, _, counts, starts = self.strike_contacts.get_contact_force_data(
             dt=self.config["sim"]["physics_dt"]
         )
+        strike_forces = np.linalg.norm(forces[:, 0], axis=-1)
         for name, c in s["controls"].items():
             sp = self.layout.controls[name]
-            force = float(np.linalg.norm(forces[rows[name], 0]))
+            force = float(strike_forces[rows[name]])
             row = rows[name]
             first, count = int(starts[row, 0]), int(counts[row, 0])
             head_force, contact_points = head_contacts(

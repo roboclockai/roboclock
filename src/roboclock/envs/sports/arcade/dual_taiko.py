@@ -182,6 +182,9 @@ class DualTaikoBackend(ToolBackend):
             if hand_forces is not None
             else {}
         )
+        if hand_forces is not None:
+            hand_touch = (np.linalg.norm(hand_forces, axis=-1)
+                          > self.config["physics"]["contact_force"]).any(axis=1)
         for name, c in s["controls"].items():
             row = rows[name]
             first, count = int(starts[row, 0]), int(counts[row, 0])
@@ -207,13 +210,8 @@ class DualTaikoBackend(ToolBackend):
             if self.task.task_id == "34":
                 # Decoy avoidance counts every tool/hand contact, including shaft
                 # contact that correctly cannot score a valid head strike.
-                any_left_tool = float(np.abs(normal[first : first + count]).sum())
-                left_hand = bool(
-                    np.any(
-                        np.linalg.norm(hand_forces[hand_rows[name]], axis=-1)
-                        > self.config["physics"]["contact_force"]
-                    )
-                )
+                any_left_tool = float(np.abs(normal[first : first + count]).sum()) if count else 0.0
+                left_hand = bool(hand_touch[hand_rows[name]])
                 c["contact"] |= any_left_tool > 0.05 or left_hand
                 c["hand_contact"] |= left_hand
                 c["head_contact_points"] = {"left": left_points, "right": c["tool_contact_points"]}

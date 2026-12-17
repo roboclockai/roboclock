@@ -55,7 +55,7 @@ class ChessAdapter(Adapter):
         t = DuelTask(self.spec.difficulty, self.spec.seed, c)
         b = DuelBackend(self.runtime, c)
         self.backend, self.t = b, t
-        b.batch_reads = self.preview.enabled
+        b.batch_reads = t.batch_checks = self.preview.enabled
         b.reset(t)
         apply_presentation_camera(b)
         t.piece_envelopes = b.piece_envelopes
@@ -265,22 +265,11 @@ class ChessAdapter(Adapter):
 
 def retire_command(adapter, actor, oracle, r):
     """Lift above the board, then return to the reset joint pose."""
-    from isaacsim.core.utils.rotations import euler_angles_to_quat
-
     b = adapter.backend
     view = adapter.views[actor]
     rig, robot, side = view.rig, view.robot, view.active_side
-    target = np.r_[r["origin"][:2], RETIRE_HEIGHT]
-    ee = b.states[actor]["tool_position"]
-    delta = target - r["command"]
-    length = np.linalg.norm(delta)
     dt = oracle.dt
-    step = r["command"] + delta * min(1, RETIRE_SPEED * dt / max(length, 1e-9))
-    r["command"] = step.copy()
-    action, solved = oracle.solver.compute_inverse_kinematics(
-        step + [0, 0, 0.0034],
-        euler_angles_to_quat(np.array([0, np.pi, oracle.env.config["control"]["tool_yaw"]])),
-    )
+    ee = b.states[actor]["tool_position"]
     q = robot.get_joint_positions().copy()
     lifted = r["lifted"] or ee[2] > LIFTED_HEIGHT
     ids = rig.arm_ids[side]
@@ -288,15 +277,29 @@ def retire_command(adapter, actor, oracle, r):
         delta_q = adapter.home[actor][ids] - q[ids]
         limit = joint_step_speed(RETIRE_RETURN_JOINT_SPEED, RETIRE_TUNED_HZ, dt) * dt
         q[ids] += delta_q * min(1, limit / max(1e-9, np.max(np.abs(delta_q))))
-    elif solved:
-        indices = action.joint_indices
-        if indices is None:
-            indices = range(len(action.joint_positions))
-        moves = [(i, v - q[i]) for i, v in zip(indices, action.joint_positions) if v is not None]
-        limit = joint_step_speed(RETIRE_LIFT_JOINT_SPEED, RETIRE_TUNED_HZ, dt) * dt
-        scale = min(1, limit / max(1e-9, max(abs(d) for _, d in moves)))
-        for i, d in moves:
-            q[i] += d * scale
+    else:
+        from isaacsim.core.utils.rotations import euler_angles_to_quat
+
+        # Only the vertical lift needs IK. Once clear, the return follows
+        # the saved joint positions directly.
+        target = np.r_[r["origin"][:2], RETIRE_HEIGHT]
+        delta = target - r["command"]
+        length = np.linalg.norm(delta)
+        step = r["command"] + delta * min(1, RETIRE_SPEED * dt / max(length, 1e-9))
+        r["command"] = step.copy()
+        action, solved = oracle.solver.compute_inverse_kinematics(
+            step + [0, 0, 0.0034],
+            euler_angles_to_quat(np.array([0, np.pi, oracle.env.config["control"]["tool_yaw"]])),
+        )
+        if solved:
+            indices = action.joint_indices
+            if indices is None:
+                indices = range(len(action.joint_positions))
+            moves = [(i, v - q[i]) for i, v in zip(indices, action.joint_positions) if v is not None]
+            limit = joint_step_speed(RETIRE_LIFT_JOINT_SPEED, RETIRE_TUNED_HZ, dt) * dt
+            scale = min(1, limit / max(1e-9, max(abs(d) for _, d in moves)))
+            for i, d in moves:
+                q[i] += d * scale
     command = np.array(rig.command, copy=True)
     command[ids] = q[ids]
     command[rig.grip_ids[side]] = np.clip(0.019, 0, 0.044)

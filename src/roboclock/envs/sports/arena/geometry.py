@@ -131,8 +131,9 @@ def cup(b, name, position, color):
     mat = b.appearance.material(name, color=color, roughness=0.29)
     UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(mat.material)
     # Separate convex wall wedges preserve the cavity and rim contact.
-    for i in range(24):
-        a, d = 2 * np.pi * i / 24, 2 * np.pi * (i + 1) / 24
+    sectors = 12 if getattr(b, "realtime", False) else 24
+    for i in range(sectors):
+        a, d = 2 * np.pi * i / sectors, 2 * np.pi * (i + 1) / sectors
         verts = []
         for z, ri, ro in [(-0.036, 0.030, 0.032), (0.034, 0.021, 0.024)]:
             for r, t in [(ri, a), (ro, a), (ro, d), (ri, d)]:

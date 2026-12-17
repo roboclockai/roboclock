@@ -13,7 +13,7 @@ def simulator_version():
 
 
 class IsaacRuntime:
-    def __init__(self, headless=True, renderer="RaytracedLighting"):
+    def __init__(self, headless=True, renderer="RaytracedLighting", *, realtime=False):
         self.driver_path = None
         self.exit_code = 0
         self.version = installed_version()
@@ -96,6 +96,14 @@ class IsaacRuntime:
                     "isaacsim.robot.manipulators.examples",
                     "--/persistent/app/viewport/Viewport/Viewport0/scene/cameras/visible=false",
                 ]
+        if realtime and self.version.startswith("6.0."):
+            # All three cameras sample the same frozen pose. Complete Hydra's
+            # render before readback so a single-rate capture needs no extra
+            # multi-tick flush frames. Both settings must be set at startup.
+            extra_args += [
+                "--/rtx/hydra/supportMultiTickRate=false",
+                "--/app/updateOrder/checkForHydraRenderComplete=1000",
+            ]
         self.app = SimulationApp(
             {
                 "headless": headless,

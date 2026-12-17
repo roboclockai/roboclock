@@ -38,17 +38,29 @@ class RoomChessBackend(ChessBackend):
             xf.AddScaleOp().Set(Gf.Vec3f(scale, scale, scale))
             xf.AddTranslateOp(opSuffix="normalize").Set(Gf.Vec3d(*map(float, -center)))
             bind_isaac_materials(self.stage, prim)
-            for child in Usd.PrimRange(prim):
+            collision = "convexHull" if self.batch_reads else "convexDecomposition"
+            if self.batch_reads and symbol.lower() == "r":
+                # The rook hull rocks on its bevel. Preserve its flat circular
+                # footprint so it can settle under the normal angular speed gate.
+                collision = "cylinder"
+                cylinder = UsdGeom.Cylinder.Define(self.stage, body.prim_path + "/Footprint")
+                height = float((high[2] - low[2]) * scale)
+                cylinder.CreateHeightAttr(height)
+                cylinder.CreateRadiusAttr(self.config["scene"]["piece_radius"])
+                cylinder.AddTranslateOp().Set(Gf.Vec3d(0, 0, (height - self.config["scene"]["piece_height"]) / 2))
+                cylinder.CreateVisibilityAttr("invisible")
+                colliders = [cylinder.GetPrim()]
+            else:
+                colliders = [c for c in Usd.PrimRange(prim) if c.IsA(UsdGeom.Mesh)]
+            for child in colliders:
+                UsdPhysics.CollisionAPI.Apply(child)
                 if child.IsA(UsdGeom.Mesh):
-                    UsdPhysics.CollisionAPI.Apply(child)
-                    UsdPhysics.MeshCollisionAPI.Apply(child).CreateApproximationAttr(
-                        "convexDecomposition"
-                    )
-                    api = PhysxSchema.PhysxCollisionAPI.Apply(child)
-                    api.CreateContactOffsetAttr(0.001)
-                    api.CreateRestOffsetAttr(0)
+                    UsdPhysics.MeshCollisionAPI.Apply(child).CreateApproximationAttr(collision)
+                api = PhysxSchema.PhysxCollisionAPI.Apply(child)
+                api.CreateContactOffsetAttr(0.001)
+                api.CreateRestOffsetAttr(0)
             self.piece_envelopes[name] = dict(
-                symbol=symbol, size=((high - low) * scale).tolist(), collision="convexDecomposition"
+                symbol=symbol, size=((high - low) * scale).tolist(), collision=collision
             )
         build_room(self, "chess")
 

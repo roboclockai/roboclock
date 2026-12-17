@@ -76,13 +76,21 @@ def paced(env, args, domain, task):
     policy.reset(obs)
     sample(obs)
     server.commands.append(dict(command="start"))
+    steps, captures = [], []
     warmup = CONTROL_HZ
     for i in range(warmup + args.seconds * CONTROL_HZ):
         if i == warmup:
             origin = float(obs["sim_time"][0])
             initial = server.frame_id
             start = time.perf_counter()
-        obs, _, ended, truncated, _ = env.step(policy.act(obs))
+        frame = server.frame_id
+        action = policy.act(obs)
+        tick = time.perf_counter()
+        obs, _, ended, truncated, _ = env.step(action)
+        if i >= warmup:
+            steps.append(time.perf_counter() - tick)
+            if server.frame_id != frame:
+                captures.append(policy.budget.last_capture)
         if ended or truncated:
             if i < warmup:
                 raise ValueError("Ended during warmup")
@@ -90,9 +98,13 @@ def paced(env, args, domain, task):
     wall = time.perf_counter() - start
     sim = float(obs["sim_time"][0]) - origin
     frames = server.frame_id - initial
-    if not frames or len(server.frames) != 3:
+    if not captures or len(captures) != frames or len(server.frames) != 3:
         raise ValueError("Missing camera samples")
     return dict(sim_s=round(sim, 3), wall_s=round(wall, 3), samples=frames,
+                step_ms=round(1000 * np.mean(steps), 3),
+                p95_step_ms=round(1000 * np.percentile(steps, 95), 3),
+                camera_ms=round(1000 * np.mean(captures), 2),
+                max_camera_ms=round(1000 * max(captures), 2),
                 stream_fps=round(frames / wall, 2), rtf=round(sim / wall, 3))
 
 
@@ -104,14 +116,20 @@ def main():
     timing = parser.add_mutually_exclusive_group()
     timing.add_argument("--fps", choices=[1, 2, 5, 10], type=int, default=2)
     timing.add_argument("--paced", action="store_true", help="Run the 1× Auto controller offline")
-    parser.add_argument("--difficulty", type=practice.canonical_difficulty, choices=["easy"], default="easy")
+    parser.add_argument("--difficulty", type=practice.canonical_difficulty, choices=["easy", "medium", "hard"], default="easy")
     parser.add_argument("--seconds", type=int, default=2)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument(
+        "--min-rtf", type=float, help="Fail after the sweep if a task errors or misses this ratio"
+    )
     args = parser.parse_args()
     if args.seconds < 1:
         parser.error("--seconds must be positive")
-    with IsaacRuntime(headless=True) as rt, args.output.open("a") as log:
+    if args.min_rtf is not None and not (0 < args.min_rtf < float("inf")):
+        parser.error("--min-rtf must be positive and finite")
+    missed = []
+    with IsaacRuntime(headless=True, realtime=True) as rt, args.output.open("a") as log:
         for domain in args.domains:
             for task in args.tasks or options[domain]["tasks"]:
                 row = dict(domain=domain, task=task, seed=args.seed, difficulty=args.difficulty,
@@ -119,7 +137,7 @@ def main():
                 print("BEGIN", domain, task, flush=True)
                 try:
                     with practice.session(domain, task, args.difficulty == "easy"), closing(
-                        create_env(domain, task, "easy", runtime=rt, depth=True, teleop_realtime=True)
+                        create_env(domain, task, args.difficulty, runtime=rt, depth=True, teleop_realtime=True)
                     ) as env:
                         row.update(paced(env, args, domain, task) if args.paced else measure(env, args))
                 except Exception as exc:
@@ -127,6 +145,10 @@ def main():
                     row["error"] = str(exc)[:180]
                 print(json.dumps(row), file=log, flush=True)
                 print("RESULT", row, flush=True)
+                if args.min_rtf is not None and row.get("rtf", 0) < args.min_rtf:
+                    missed.append(f"{domain}/{task}")
+        if missed:
+            raise RuntimeError(f"Missed minimum RTF {args.min_rtf:g} or failed: {', '.join(missed)}")
 
 
 if __name__ == "__main__":

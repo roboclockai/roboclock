@@ -29,7 +29,6 @@ Run with ``roboclock eval ... --policy roboclock.policies.teleop:make`` (add ``-
 pixel targets).
 """
 
-from roboclock import practice
 import copy
 import json
 import math
@@ -41,14 +40,15 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from roboclock import practice
 from roboclock.envs import robodojo_rig
 from roboclock.envs.lab.robot import ARM_DOF, DOF, JOINT_HIGH, JOINT_LOW
 from roboclock.envs.rates import CONTROL_DT, CONTROL_HZ
 from roboclock.evaluation.evaluator import RestartEpisode
+from roboclock.policies.teleop.assist import AssistedSkills, check_assist
+from roboclock.policies.teleop.pacing import FrameBudget
 from roboclock.policies.teleop.picker import SwitchTask, hospital_feedback, observation_hint
 from roboclock.policies.teleop.server import get_server
-from roboclock.policies.teleop.pacing import FrameBudget
-from roboclock.policies.teleop.assist import AssistedSkills, check_assist
 from roboclock.policies.vision_llm import USD_TO_OPTICAL, rig_camera
 from roboclock.policies.vision_llm_primitives.geometry import arm_capsules, capsules_gap
 from roboclock.policies.vision_llm_primitives.settings import OPEN_WIDTH, opening_range
@@ -649,6 +649,12 @@ class TeleopPolicy:
                 self.budget.previous = None
             self.budget.step(now, wall)
             interval = self.budget.interval(self.speed)
+            if self.pace is not None and not self.frozen:
+                lag = wall - self.pace[0] - (now - self.pace[1]) / self.speed
+                if lag > 0.02 and self.budget.recovery(self.speed) > 0:
+                    # Give control ticks priority after a slow capture. Keep
+                    # publishing even when the requested speed is unreachable.
+                    interval = max(interval, 0.5 * self.speed)
         else:
             interval = self.speed / self.fps
         if self.skills.watching and self.auto_fps:
@@ -731,7 +737,11 @@ class TeleopPolicy:
         if due > wall:
             time.sleep(due - wall)
         elif wall - due > BEHIND_RESET:
-            self.pace = (wall, now)  # the simulator is slower than the pace: do not catch up
+            # Retain only the part of a single GPU stall the machine can
+            # recover. Never accumulate debt for a persistently slow simulation.
+            recovery = self.budget.recovery(self.speed) if self.auto_fps else 0.0
+            if wall - due > recovery:
+                self.pace = (wall - recovery, now)
 
     def episode_finished(self, row):
         """Called by the evaluator with the episode's result row: shown to the operator, who

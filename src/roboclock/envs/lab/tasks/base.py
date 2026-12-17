@@ -117,8 +117,8 @@ class LabTask:
     def placed(self, name: str, state: PhysicalState, dt: float, precise=False) -> bool:
         obj = state.objects[name]
         target = self.layout.targets[self.layout.assignments[name]]
-        inside = seated(self, name, obj, target)
-        inside = inside and self.layout.assignments[name] in obj.fixture_contacts
+        # Reject untouched fixtures before computing each oriented envelope.
+        inside = self.layout.assignments[name] in obj.fixture_contacts and seated(self, name, obj, target)
         if precise:
             inside = inside and (
                 np.linalg.norm(obj.position - target.position) <= self.spec.position_tolerance

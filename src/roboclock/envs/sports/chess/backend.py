@@ -12,7 +12,7 @@ class DuelBackend(RoomChessBackend):
 
         if self.config.get("difficulty") == "easy":
             # Easy uses the lighter solver.
-            # Keep the decomposed chess meshes, 250 Hz and all contact checks.
+            # Keep 250 Hz and all contact checks in both camera modes.
             from pxr import PhysxSchema
 
             scene = self.world.get_physics_context().get_current_physics_scene_prim()
@@ -200,10 +200,10 @@ class DuelBackend(RoomChessBackend):
         rows = {p.rsplit("/", 1)[-1]: i for i, p in enumerate(self.black_contacts.prim_paths)}
         threshold = self.config["physics"]["contact_force"]
         objects = {}
-        aperture = self.opponent_rig.width(self.opponent_active_side)
         magnitudes = np.linalg.norm(forces, axis=-1)
         touching = (magnitudes[:, :3] > threshold).any(axis=1)
         bilateral = (magnitudes[:, :2] > threshold).all(axis=1)
+        aperture = self.opponent_rig.width(self.opponent_active_side) if not self.batch_reads or bilateral.any() else None
         for name, o in white["objects"].items():
             row = rows[name]
             f = forces[row]

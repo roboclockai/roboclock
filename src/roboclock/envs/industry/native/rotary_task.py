@@ -15,8 +15,7 @@ from roboclock.envs.rates import CONTROL_HZ
 
 from ..scoring import voiding_contacts
 from . import rig
-from .arx_cell_task import normal_impulse
-from .arx_cell_task import SIDES, finger_side, jaws_open
+from .arx_cell_task import SIDES, finger_side, jaws_open, normal_impulse
 from .v2.kinematics import UrdfArm
 
 # Only the left arm works; it keeps its recorded base and the parked right arm sits 0.60 m
@@ -233,8 +232,11 @@ class RotaryScene:
         collider.CreateSubdivisionSchemeAttr("none")
         collider.CreateVisibilityAttr("invisible")
         UsdPhysics.CollisionAPI.Apply(collider.GetPrim())
-        UsdPhysics.MeshCollisionAPI.Apply(collider.GetPrim()).CreateApproximationAttr("sdf")
-        PhysxSchema.PhysxSDFMeshCollisionAPI.Apply(collider.GetPrim()).CreateSdfResolutionAttr(256)
+        if rig.configure()["realtime"]:
+            rig.preview_decomposition(collider.GetPrim())
+        else:
+            UsdPhysics.MeshCollisionAPI.Apply(collider.GetPrim()).CreateApproximationAttr("sdf")
+            PhysxSchema.PhysxSDFMeshCollisionAPI.Apply(collider.GetPrim()).CreateSdfResolutionAttr(256)
         api = PhysxSchema.PhysxCollisionAPI.Apply(collider.GetPrim())
         api.CreateContactOffsetAttr(0.0005)
         api.CreateRestOffsetAttr(0)

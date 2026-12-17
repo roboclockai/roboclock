@@ -53,12 +53,14 @@ class USDKinematics:
     def chain(self, joints):
         pose = self.base.copy()
         origins, axes = [], []
-        for value, axis, (a, b) in zip(joints, self.axes, self.frames):
+        # Evaluate the six revolute rotations in one SciPy call.
+        rotations = Rotation.from_rotvec(np.asarray(self.axes) * np.asarray(joints)[:, None]).as_matrix()
+        rotation = np.eye(4)
+        for matrix, axis, (a, b) in zip(rotations, self.axes, self.frames):
             pose = pose @ a
             origins.append(pose[:3, 3].copy())
             axes.append(pose[:3, :3] @ axis)
-            rotation = np.eye(4)
-            rotation[:3, :3] = Rotation.from_rotvec(axis * value).as_matrix()
+            rotation[:3, :3] = matrix
             pose = pose @ rotation @ b
         pose = pose @ self.tail
         p = pose[:3, 3] + pose[:3, :3] @ self.offset
@@ -82,6 +84,30 @@ class USDKinematics:
         return np.r_[4 * (p - position), 0.6 * rv], np.vstack(
             [4 * linear, -0.6 * inverse_right @ angular]
         )
+
+    def solve_nearby(self, position, rotation, seed):
+        """Fast path for small Cartesian steps of the interactive chess opponent.
+
+        Keep the same residual and joint bounds. Fall back to bounded least
+        squares from the measured state near singularities or joint limits.
+        """
+        q = np.asarray(seed, dtype=float)
+        for _ in range(4):
+            if not ((q >= self.low) & (q <= self.high)).all():
+                break
+            error, jac = self.error_and_jacobian(q, position, rotation)
+            norm = np.linalg.norm(error)
+            if norm < 1e-6:
+                self.last = q.copy()
+                return q, float(norm)
+            try:
+                delta = np.linalg.solve(jac, error)
+            except np.linalg.LinAlgError:
+                break
+            if np.max(np.abs(delta)) > 0.15:
+                break
+            q = q - delta
+        return self.solve(position, rotation, seed=seed)
 
     def solve(self, position, rotation, seed=None, multistart=False):
         start = self.last if seed is None else np.asarray(seed)

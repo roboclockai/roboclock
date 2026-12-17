@@ -566,17 +566,27 @@ def measure(backend, state):
     occupancy = {}
     # Evaluate the same lenient predicate for all wells in one pass.
     wells = list(layout.targets)
-    if wells:
+    if wells and state.objects:
         centers = np.asarray([t.position[:2] for t in layout.targets.values()])
         limits = np.asarray([t.half_extents[:2] for t in layout.targets.values()]) + 0.004 - 0.002
         floors = np.asarray([t.support_z for t in layout.targets.values()])
-        for name, obj in state.objects.items():
-            bottom, lowest, tilt = _tube_geometry(layout.shapes[name], obj)
-            if tilt <= UPRIGHT_TOLERANCE:
-                inside = (np.abs(bottom[:2] - centers) <= limits).all(axis=1)
-                on_floor = (floors - 0.004 <= lowest) & (lowest <= floors + 0.020)
-                for index in np.flatnonzero(inside & on_floor):
-                    occupancy[wells[index]] = name
+        # Batch the same tube-axis and bottom-envelope calculation as in_well.
+        names = list(state.objects)
+        q = np.array([o.orientation for o in state.objects.values()])
+        w, x, y, z = (q / np.linalg.norm(q, axis=1, keepdims=True)).T
+        axes = np.column_stack((2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)))
+        tilts = np.arccos(np.clip(axes[:, 2], -1, 1))
+        heights = np.array([layout.shapes[n].height for n in names])
+        radii = np.array([layout.shapes[n].radius for n in names])
+        bottoms = (
+            np.array([o.position for o in state.objects.values()]) - axes * heights[:, None] / 2
+        )
+        lowest = bottoms[:, 2] - radii * np.sin(tilts)
+        inside = (np.abs(bottoms[:, None, :2] - centers) <= limits).all(axis=2)
+        on_floor = (floors - 0.004 <= lowest[:, None]) & (lowest[:, None] <= floors + 0.020)
+        matches = inside & on_floor & (tilts[:, None] <= UPRIGHT_TOLERANCE)
+        for i, index in zip(*np.nonzero(matches)):
+            occupancy[wells[index]] = names[i]
     return {"ward_c4": {"occupancy": occupancy}}
 
 

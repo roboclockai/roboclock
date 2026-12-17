@@ -737,18 +737,39 @@ ROBOCLOCK_CPU_THREADS=8 roboclock eval --env lab \
   --difficulty easy --seeds 1 --inference-latency zero --depth
 ```
 
-The preview preserves each task’s physics and control rates. It renders the head at 640×480
-and each wrist at 320×240. With `--depth`, each camera produces depth at its own resolution. PhysX writes
-poses to USD before each camera sample instead of on every tick. Reflections, indirect
-diffuse lighting, ambient occlusion and anti-aliasing are disabled. These changes affect
-observations, so keep preview results separate from benchmark runs.
+The preview preserves 250 Hz physics and 50 Hz control. The head camera renders
+at 640×480 and each wrist at 320×240. With `--depth`, each camera produces depth at
+its own resolution. PhysX writes poses to USD before each camera sample. On Isaac
+Sim 6.0 the preview samples all three cameras together and waits for the renderer
+before reading RGB and depth. If you supply your own shared runtime, create it with
+`IsaacRuntime(headless=True, realtime=True)` before creating the preview environments.
+Reflections, indirect diffuse lighting, ambient occlusion and anti-aliasing are disabled.
 
-The header shows achieved simulation speed. **Auto** estimates the time spent on control,
-physics and camera capture each episode. It targets up to 10 frames per wall second
-and reduces the rate under load. The number beside Auto shows the measured frame rate.
-Use the Camera menu to fix the rate at 1, 2, 5 or 10 fps at 1×, or set
-`TELEOP_FPS=auto` or a numeric rate before launch. Physics alone can exceed the
-20 ms control budget. Omit the preview flag for the original camera and timing defaults.
+The header shows achieved simulation speed. At 1×, one simulated second takes
+one wall second. **Auto** adjusts the camera rate up to 10 frames per wall second
+using measured control, physics and capture times. It briefly defers the next frame
+after a slow capture to let control catch up. The number beside Auto shows the
+measured frame rate. The Camera menu can fix the rate at 1, 2, 5 or 10 fps at 1×.
+You can also set `TELEOP_FPS=auto` or a numeric rate before launch. A high fixed
+rate can slow the simulation. Omit the preview flag for benchmark runs.
+
+To measure all 60 tasks from the repository root in an Isaac Sim environment, run
+
+```bash
+ROBOCLOCK_CPU_THREADS=8 PYTHONPATH=src python scripts/teleop/profile_tasks.py \
+  lab hospital household industry sports --paced --seconds 12 \
+  --difficulty easy --seed 0 --output preview.jsonl
+```
+
+The profiler appends one JSON record per task. To repeat a subset, specify
+one domain and add `--tasks A1 B1`. Adding `--min-rtf 0.98` makes the command
+fail after the sweep if any task fails or runs below 0.98×. The paced test uses the 1× controller and
+publishes three RGB-D views with JPEG encoding offline. It holds the initial
+command, excludes reset and the first simulated second, and stops at episode end.
+`rtf` is simulated time divided by wall time. `stream_fps` counts published
+sets of three views per wall second. `step_ms` and `p95_step_ms` measure
+environment steps. `camera_ms` and `max_camera_ms` include capture and publication.
+Browser display, network latency and model inference are outside the measurement.
 
 **Household C2** starts at 1× in **Easy**. The Easy model estimates
 flow at 50 Hz from bottle tilt and remaining volume. The stream follows the
@@ -763,11 +784,21 @@ the stream and other objects. Medium and Hard use the PhysX particle
 simulation and measure container volumes from particle positions at 50 Hz.
 Replaying the same joint commands can give a different fill across levels.
 
-Industry C2 and C4 use the same collision hull partitions for interactive
-and benchmark Easy. Medium and Hard previews use fewer partitions, which can
-change individual contact forces. Sports A1 uses up to 12 position and
-4 velocity solver iterations on Easy in both entry points. Medium and Hard
-retain the original solver.
+### Contact differences in interactive preview
+
+Preview uses the original visual models. The faster CPU collision shapes can
+affect forces, settling and grasps, so keep preview scores separate from benchmark scores.
+
+| Tasks | Preview behavior |
+| --- | --- |
+| Lab C1 | PhysX uses faceted cylinders while the rack openings retain their original geometry. |
+| Industry A2 and B3 | The casting uses convex decomposition. Eight convex sections approximate the bearing and keep the bore open. |
+| Industry C2 and C4 | Larger convex pieces cover the same outer hull. C4 omits force logging for pan contacts with feeder posts. |
+| Sports A1 | Pieces use convex hulls and the rooks use flat-bottom cylinders. The opponent uses a local inverse kinematics solve with a bounded fallback. |
+| Sports C2 | Each hollow cup uses 12 collision sections in place of 24. |
+
+Sports A1 uses up to 12 position and 4 velocity solver iterations on Easy in
+both entry points. Medium and Hard retain the original solver limits.
 
 ## Robot rig
 

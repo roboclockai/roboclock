@@ -296,7 +296,6 @@ class ChessBackend(RigView):
         self.previous_tool = ee.copy()
         from roboclock.simulators.isaac.embodiments.single import width
 
-        aperture = width(self)
         if self.batch_reads:
             # The contact view includes every piece and both buttons in prim_paths order.
             positions, orientations = self.contacts.get_world_poses()
@@ -304,6 +303,7 @@ class ChessBackend(RigView):
         magnitudes = np.linalg.norm(forces, axis=-1)
         touching = (magnitudes[:, :3] > threshold).any(axis=1)
         bilateral = (magnitudes[:, :2] > threshold).all(axis=1)
+        aperture = width(self) if not self.batch_reads or bilateral.any() else None
         objects = {}
         for name, body in self.objects.items():
             row = rows[name]

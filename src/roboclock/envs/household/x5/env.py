@@ -43,6 +43,7 @@ from roboclock.envs.household.x5.robodojo import (
 )
 from roboclock.envs.observation import Observation, image_keys
 from roboclock.envs.rates import CONTROL_HZ
+from roboclock.simulators.isaac.preview import scene_settings
 
 SCENE_REVISION = "R2"
 
@@ -77,7 +78,7 @@ class HouseholdX5Env(BenchmarkEnv):
             self.config["sim"].update(teleop_realtime=True, physics_to_usd=True)
         set_start_pose(self.config, start_pose)
         self.runtime = runtime or IsaacRuntime(
-            headless=headless, renderer=self.config["visuals"]["renderer"]
+            headless=headless, realtime=teleop_realtime, renderer=self.config["visuals"]["renderer"]
         )
         self.owns_runtime = runtime is None
         self.task_id, self.difficulty = task_id, difficulty
@@ -140,7 +141,8 @@ class HouseholdX5Env(BenchmarkEnv):
         initial = self._initial_scene(task.task_id)
         folder = self._workdir / "episodes" / f"{self._episodes:04d}_{task.task_id}"
         self._episodes += 1
-        self.x5 = X5Episode(task, self.config, folder, initial, depth=self.depth)
+        with scene_settings(self.config["sim"].get("teleop_realtime", False)):
+            self.x5 = X5Episode(task, self.config, folder, initial, depth=self.depth)
         self.done = False
         self.number_of_actions = 0
         return self.get_obs(), self._info()

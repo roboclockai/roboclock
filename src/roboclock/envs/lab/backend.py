@@ -893,6 +893,12 @@ class IsaacBackend:
             threshold = self.grasps.force_threshold
             both = (norms[:, :2] > threshold).all(axis=1)
             both2 = (norms2[:, :2] > threshold).all(axis=1)
+            # Very sparse in the multi-rack scenes. Decode just the contacts
+            # present, in the same filter order used to construct the view.
+            surfaces_by_row = [[] for _ in touch]
+            surface_names = tuple(self.surface_paths)
+            for row, column in zip(*np.nonzero(touch[:, 4:4 + len(surface_names)])):
+                surfaces_by_row[row].append(surface_names[column])
         primary_touch = touch[:, :3].any(axis=1)
         secondary_touch = (norms2 > 0.05).any(axis=1)
         objects = {}
@@ -955,7 +961,8 @@ class IsaacBackend:
             if grasped or grasped2:
                 self.grasp_owners[name] = 0 if grasped else 1
             hand_contact = bool(primary_touch[row] or secondary_touch[rows2[name]])
-            surfaces = frozenset(key for i, key in enumerate(self.surface_paths) if contacts[4 + i])
+            surfaces = (frozenset(surfaces_by_row[row]) if batch else
+                        frozenset(key for i, key in enumerate(self.surface_paths) if contacts[4 + i]))
             objects[name] = ObjectState(
                 position.copy(),
                 orientation.copy(),

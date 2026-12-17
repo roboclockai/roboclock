@@ -27,6 +27,7 @@ from roboclock.envs.lab.robot import (
 from roboclock.envs.lab.tasks.registry import make_task
 from roboclock.envs.observation import Observation, image_keys
 from roboclock.envs.rates import CONTROL_HZ
+from roboclock.simulators.isaac.preview import scene_settings
 from roboclock.simulators.isaac.runtime import simulator_version
 
 
@@ -87,6 +88,7 @@ class LabEnv(BenchmarkEnv):
         )
         self.runtime = runtime or IsaacRuntime(
             headless=headless,
+            realtime=teleop_realtime,
             renderer=render_profile.get(
                 "renderer", self.config["visuals"].get("renderer", "RaytracedLighting")
             ),
@@ -141,7 +143,11 @@ class LabEnv(BenchmarkEnv):
             options.get("difficulty", self.difficulty),
             actual_seed,
         )
-        self.backend.reset(self.task)
+        with scene_settings(
+            self.config["sim"].get("teleop_realtime", False),
+            cylinders=getattr(self.task, "rack_organization", False),
+        ):
+            self.backend.reset(self.task)
         arms = 2
         self.action_space = gym.spaces.Box(
             np.tile(JOINT_LOW, arms), np.tile(JOINT_HIGH, arms), dtype=np.float32

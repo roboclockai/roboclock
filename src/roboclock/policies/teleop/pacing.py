@@ -24,6 +24,13 @@ class FrameBudget:
         self.last_capture = elapsed
         self.capture = elapsed if self.capture is None else self.capture + 0.25 * (elapsed - self.capture)
 
+    def recovery(self, speed):
+        """Time recoverable within two simulated seconds after one delayed render."""
+        if self.work is None:
+            return 0.0
+        spare = max(0.0, 1.0 - self.work * speed)
+        return min(self.last_capture, 0.75, 2 * spare)
+
     def interval(self, speed):
         """Simulated seconds between frames. Keep control independent of frame rate."""
         if self.work is None or self.capture is None:

@@ -39,6 +39,17 @@ def configure(*, no_render=None, realtime=None, preview_hulls=None):
 
 
 # ----------------------------------------------------------------------------- geometry
+def preview_decomposition(prim):
+    """Keep the original render mesh and cook a compound CPU collider for preview."""
+    from pxr import PhysxSchema, UsdPhysics
+
+    UsdPhysics.MeshCollisionAPI.Apply(prim).CreateApproximationAttr("convexDecomposition")
+    api = PhysxSchema.PhysxConvexDecompositionCollisionAPI.Apply(prim)
+    api.CreateMaxConvexHullsAttr(24)
+    api.CreateVoxelResolutionAttr(300000)
+    api.CreateErrorPercentageAttr(1)
+
+
 def mounts(center, yaw_deg=DEFAULT_YAW_DEG):
     """Left/right base mounts for a rig origin ``center`` (base midpoint on the mount plane)."""
     left, right = spec.base_positions(np.asarray(center, float), yaw_deg)

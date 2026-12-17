@@ -36,6 +36,13 @@ def resolve_palette(seed=0, *, layout=False, timing=False, physical=False):
     d['sha256'] = hashlib.sha256(json.dumps(d, sort_keys=True).encode()).hexdigest()
     return d
 
+def resting_on_feeder(a, b):
+    """Pan/post contacts never enter seating, finger, release or carrier scores."""
+    pan, post = "/World/Pans/", "/World/FeederPosts/"
+    return ((a.startswith(pan) and b.startswith(post))
+            or (b.startswith(pan) and a.startswith(post)))
+
+
 class PaletteARXScene:
     title = 'FOUR-COLOR PALETTE / ASSEMBLY + OUTPUT'
 
@@ -259,7 +266,9 @@ class PaletteARXScene:
             for p in Usd.PrimRange(stage.GetPrimAtPath('/World/ARX/' + side)):
                 if p.HasAPI(UsdPhysics.CollisionAPI):
                     UsdShade.MaterialBindingAPI.Apply(p).Bind(material.material, materialPurpose='physics')
-        self.contacts = ContactBook(self.world, self.product_paths, watched_prefixes=('/World/Carriers/',), record_points=True)
+        # Skip only Python force bookkeeping for the 24 idle supports.
+        self.contacts = ContactBook(self.world, self.product_paths, watched_prefixes=('/World/Carriers/',),
+                                    record_points=True, skip_preview_pair=resting_on_feeder)
         self.bulk_readback = self.world.scene.add(RigidPrim(prim_paths_expr=[b.prim_path for b in [*self.pan.values(), *self.case.values(), *self.carrier.values()]], name='palette_readback_only', reset_xform_properties=False, prepare_contact_sensors=False, disable_stablization=False))
         for p in stage.Traverse():
             if p.IsA(UsdPhysics.Scene):

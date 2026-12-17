@@ -1,6 +1,5 @@
 """Run a persistent, selectable teleop session with one Isaac runtime."""
 
-from roboclock import practice
 import argparse
 import time
 import traceback
@@ -8,6 +7,7 @@ from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
 
+from roboclock import practice
 from roboclock.envs.registry import create_env
 from roboclock.evaluation.evaluator import episode_plan, evaluate
 from roboclock.simulators.isaac.runtime import IsaacRuntime
@@ -52,7 +52,7 @@ def main():
     server = get_server()
     server.catalog = options
     server.begin_loading(current)
-    with IsaacRuntime(headless=True) as runtime:
+    with IsaacRuntime(headless=True, realtime=True) as runtime:
         serve(runtime, server, current, Path("results/teleop"))
 
 

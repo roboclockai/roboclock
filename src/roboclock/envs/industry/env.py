@@ -24,7 +24,6 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from roboclock.envs import robodojo_rig as spec
-from roboclock.simulators.isaac.preview import Preview
 from roboclock.envs.base import BenchmarkEnv
 from roboclock.envs.industry.config import load_config
 from roboclock.envs.industry.tasks import make_task
@@ -32,6 +31,7 @@ from roboclock.envs.lab.robot import JOINT_HIGH, JOINT_LOW, ROBOT_ID
 from roboclock.envs.observation import Observation, image_keys
 from roboclock.envs.rates import CONTROL_HZ
 from roboclock.envs.start_pose import ARM_DOF, zero_start
+from roboclock.simulators.isaac.preview import Preview, scene_settings
 from roboclock.simulators.isaac.runtime import simulator_version
 
 SIDES = ("left", "right")
@@ -72,7 +72,9 @@ class IndustryEnv(BenchmarkEnv):
         set_start_pose(self.config, start_pose)
         # sim.no_render (robodojo_rig spec): no cameras and no render calls; images are zeros.
         self.no_render = bool(self.config["sim"].get("no_render", False))
-        self.runtime = runtime or IsaacRuntime(headless=headless, renderer=spec.RENDER_MODE)
+        self.runtime = runtime or IsaacRuntime(
+            headless=headless, realtime=teleop_realtime, renderer=spec.RENDER_MODE
+        )
         self.owns_runtime = runtime is None
         if asset_catalog is not None:
             raise ValueError("Industry scenes use their native asset manifests; --asset-catalog is unsupported")
@@ -128,7 +130,8 @@ class IndustryEnv(BenchmarkEnv):
             self.config,
         )
         self._close_scene()
-        self._build_scene()
+        with scene_settings(self.preview.enabled):
+            self._build_scene()
         self.done = False
         # The first observation follows one physics step, before any control.
         self._physics_step()
@@ -153,11 +156,11 @@ class IndustryEnv(BenchmarkEnv):
         output = self.workdir / f"task{number}-seed{self.task.spec.seed}"
         output.mkdir(parents=True, exist_ok=True)
         previous = rig.configure()
-        # Keep the GPU-compatible collision partition in both Easy entry points.
+        # CPU preview can cook larger convex pieces without changing the outer hull.
         rig.configure(
             no_render=self.no_render,
             realtime=self.preview.enabled,
-            preview_hulls=self.preview.enabled and self.task.spec.difficulty != "easy",
+            preview_hulls=self.preview.enabled,
         )
         try:
             self.scene = self.native.make_scene(output, resolved)
@@ -346,6 +349,11 @@ class IndustryEnv(BenchmarkEnv):
             scene.rig["measured"] = self.rig_check
             if self.preview.enabled:
                 self.preview.start(scene.world)
+        elif cue != self._cue and self.preview.enabled:
+            # Flush material edits once at the frozen pose. Keep all three
+            # render products (and their depth annotators) attached.
+            self.preview.render()
+            self._cue = cue
         elif cue != self._cue:
             # Kit 6 can keep stale signal materials in an existing render product; rebuild
             # it (no physics).

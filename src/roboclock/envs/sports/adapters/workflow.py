@@ -28,6 +28,7 @@ class WorkflowAdapter(Adapter):
         from roboclock.simulators.isaac.embodiments.presentation import apply_presentation_camera
 
         b = ReplacementBackend(self.runtime, self.c)
+        b.realtime = self.preview.enabled
         self.backend = b
         b.reset()
         apply_presentation_camera(b)

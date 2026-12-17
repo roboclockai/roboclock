@@ -1,5 +1,36 @@
 """Opt-in camera sampling for interactive Isaac sessions."""
 
+from contextlib import contextmanager
+
+
+@contextmanager
+def scene_settings(enabled, *, cylinders=False):
+    """Configure CPU PhysX while the scene is being created. Kit settings are global."""
+    if not enabled:
+        yield
+        return
+
+    import carb
+
+    settings = carb.settings.get_settings()
+    # These scenes have small islands. Dispatching each of
+    # 250 steps/s to the full worker pool costs more than the parallel work.
+    changes = {"/persistent/physics/numThreads": 0}
+    if cylinders:
+        # Use PhysX's faceted collision cylinder against the rack's hole meshes.
+        changes["/physics/collisionApproximateCylinders"] = True
+    previous = {}
+    try:
+        for key, value in changes.items():
+            original = settings.get(key)
+            if original is not None and original != value:
+                previous[key] = original
+                settings.set(key, value)
+        yield
+    finally:
+        for key, value in previous.items():
+            settings.set(key, value)
+
 
 class Preview:
     def __init__(self, enabled):

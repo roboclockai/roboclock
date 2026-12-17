@@ -57,6 +57,38 @@ def resolve_bearing(seed=0, *, layout=False, timing=False, physical=False):
     d['sha256'] = hashlib.sha256(json.dumps(d, sort_keys=True).encode()).hexdigest()
     return d
 
+
+def race_sections(vertices, sectors=8):
+    """Convex prisms around the Y-axis, with a faceted bore and a fine rolling surface."""
+    from scipy.spatial import ConvexHull
+
+    radii = np.linalg.norm(vertices[:, [0, 2]], axis=1)
+    half_angle = np.pi / sectors
+    inner = radii.min() / np.cos(half_angle)
+    # Chords of a 96-sided race deviate by < 20 microns at 35 mm radius.
+    angles = np.linspace(-half_angle, half_angle, 13)
+    for sector in range(sectors):
+        theta = angles + 2 * sector * half_angle
+        arc = np.column_stack((np.cos(theta), np.sin(theta)))
+        outline = np.vstack((arc * radii.max(), arc[[-1, 0]] * inner))
+        points = np.array([(x, y, z) for y in (vertices[:, 1].min(), vertices[:, 1].max())
+                           for x, z in outline])
+        yield points, ConvexHull(points).simplices
+
+
+def preview_race(stage, vertices):
+    from pxr import UsdGeom
+
+    for i, (points, faces) in enumerate(race_sections(vertices)):
+        shape = UsdGeom.Mesh.Define(stage, f"{BEARING}/Race_{i}")
+        shape.CreatePointsAttr(points.tolist())
+        shape.CreateFaceVertexCountsAttr([3] * len(faces))
+        shape.CreateFaceVertexIndicesAttr(faces.ravel().tolist())
+        shape.CreateSubdivisionSchemeAttr("none")
+        shape.CreateVisibilityAttr("invisible")
+        yield shape.GetPrim()
+
+
 class BearingARXScene:
     title = 'BEARING RETURN / ARREST + RECOVER'
 
@@ -119,23 +151,31 @@ class BearingARXScene:
         ph.CreateSolverPositionIterationCountAttr(64)
         ph.CreateSolverVelocityIterationCountAttr(16)
         PhysxSchema.PhysxContactReportAPI.Apply(root).CreateThresholdAttr(0)
-        for mesh in Usd.PrimRange(root):
-            if mesh.IsA(UsdGeom.Mesh):
-                UsdPhysics.CollisionAPI.Apply(mesh).CreateCollisionEnabledAttr(True)
-                method = resolved.get('bearing_collision_method', 'convexDecomposition')
-                UsdPhysics.MeshCollisionAPI.Apply(mesh).CreateApproximationAttr(method)
-                if method == 'sdf':
-                    PhysxSchema.PhysxSDFMeshCollisionAPI.Apply(mesh).CreateSdfResolutionAttr(resolved['bearing_sdf_resolution'])
-                else:
-                    assert method == 'convexDecomposition'
-                    decomp = PhysxSchema.PhysxConvexDecompositionCollisionAPI.Apply(mesh)
-                    decomp.CreateMaxConvexHullsAttr(128)
-                    decomp.CreateVoxelResolutionAttr(2000000)
-                    decomp.CreateErrorPercentageAttr(1)
-                col = PhysxSchema.PhysxCollisionAPI.Apply(mesh)
-                col.CreateContactOffsetAttr(resolved.get('bearing_contact_offset_m', 0.0003))
-                col.CreateRestOffsetAttr(0)
-                UsdShade.MaterialBindingAPI.Apply(mesh).Bind(material.material, materialPurpose='physics')
+        # Score the source envelope even when the preview uses a compound rolling surface.
+        self.envelope = body_envelope_points(stage, root)
+        meshes = [m for m in Usd.PrimRange(root) if m.IsA(UsdGeom.Mesh)]
+        method = resolved.get('bearing_collision_method', 'convexDecomposition')
+        if rig.configure()["realtime"]:
+            vertices = np.asarray(UsdGeom.Mesh(meshes[0]).GetPointsAttr().Get(), dtype=float)
+            # The referenced USD already enables a collider on the visual mesh.
+            for mesh in meshes:
+                UsdPhysics.CollisionAPI.Apply(mesh).CreateCollisionEnabledAttr(False)
+            meshes = preview_race(stage, vertices)
+            method = 'convexHull'
+        for mesh in meshes:
+            UsdPhysics.CollisionAPI.Apply(mesh).CreateCollisionEnabledAttr(True)
+            UsdPhysics.MeshCollisionAPI.Apply(mesh).CreateApproximationAttr(method)
+            if method == 'sdf':
+                PhysxSchema.PhysxSDFMeshCollisionAPI.Apply(mesh).CreateSdfResolutionAttr(resolved['bearing_sdf_resolution'])
+            elif method == 'convexDecomposition':
+                decomp = PhysxSchema.PhysxConvexDecompositionCollisionAPI.Apply(mesh)
+                decomp.CreateMaxConvexHullsAttr(128)
+                decomp.CreateVoxelResolutionAttr(2000000)
+                decomp.CreateErrorPercentageAttr(1)
+            col = PhysxSchema.PhysxCollisionAPI.Apply(mesh)
+            col.CreateContactOffsetAttr(resolved.get('bearing_contact_offset_m', 0.0003))
+            col.CreateRestOffsetAttr(0)
+            UsdShade.MaterialBindingAPI.Apply(mesh).Bind(material.material, materialPurpose='physics')
         self.outfeed = None
         if resolved.get('machine_outfeed', {}).get('enabled', False):
             from .bearing_outfeed import BearingOutfeed
@@ -144,7 +184,6 @@ class BearingARXScene:
         else:
             self.initial = np.array([resolved['release_x_m'], resolved['lane_y_m'], self.surface_z(resolved['release_x_m']) + 0.035 + 0.002])
         self.bearing = self.world.scene.add(SingleRigidPrim(BEARING, name='native_bearing', position=self.initial, mass=mass))
-        self.envelope = body_envelope_points(stage, root)
         self.gate_position = np.array([resolved['release_x_m'] + 0.039, resolved['lane_y_m'], self.surface_z(resolved['release_x_m']) + 0.037])
         assembly = UsdGeom.Xform.Define(stage, '/World/HoldingGate')
         assembly.AddTranslateOp().Set(Gf.Vec3d(*self.gate_position))
@@ -291,6 +330,11 @@ class BearingARXScene:
         self.rig = rig.attach_cameras(self, MOUNTS)
         self.tray_floor = 0.9075 + -0.0057221898 / 0.028 * 0.04
         self.asset_manifest = dict(task_id=46, environment=self.base.metadata, source_bearing=str(file), source_bearing_sha256=hashlib.sha256(file.read_bytes()).hexdigest(), physics_hz=resolved['physics_hz'], source_manifest=portable_json_loads((ROOT / 'prepared/manifest.json').read_text()), zone_x_m=resolved['zone_x_m'], release_position_m=self.initial.tolist(), upstream_gate_position_m=self.gate_position.tolist(), machine_outfeed=self.outfeed.metadata if self.outfeed else None, gate_housing='Ordinary rear-supported cantilever pneumatic stopper, collision enabled; front manipulation corridor clear. Native gate/product release mechanics unchanged.', tray_floor_z_m=self.tray_floor, recovery_tray_geometry=dict(source=str(TRAY), source_sha256=hashlib.sha256(TRAY.read_bytes()).hexdigest(), size_m=resolved['recovery_tray_size_m'], center_m=resolved['recovery_tray_center_m'], yaw_deg=resolved['recovery_tray_yaw_deg'], original_inner_half_m=[0.17, 0.11]), recovery_layout_adaptation='Original reusable tray referenced at230x290mm between unchanged full bolted feet/plates,10mm side clearance; its usableX narrows to195.5mm. Existing bench shifted150mm inY to support complete tray. Avoid loaded wrist flip; scored bearing, grippers, native release/whole-body support/retention and3s clock unchanged.', static_colliders=self.static_colliders, velocity_overrides=self.velocity_overrides, initial_joint_positions=self.initial_joint_positions, mounts=MOUNTS, assumptions=resolved['assumptions'], bearing_collision=dict(method=resolved.get('bearing_collision_method', 'convexDecomposition'), sdf_resolution=resolved.get('bearing_sdf_resolution'), source_geometry_unchanged=True, mesh_inspection='Original source mesh has4 watertight, consistently wound connected components; no geometry remeshing or hole filling authored.', scope='Actual cooking, rolling, grasp, cap and penetration validation remain separate from authored collision metadata.'), native_collision_queries=self.native_collision_queries, contact_materials='Candidate steel lane/bearing static0.35/dynamic0.25, gripper pads0.95/0.85; default average combination, nominal dynamic hand-bearing0.55. Not calibrated.', contact_offsets_m=dict(bearing=0.0003, fingers=0.0003, rest=0), scope='New Dual ARX native development; earlier robots/static approval are not a physics pass.')
+        if method == "convexHull":
+            self.asset_manifest["bearing_collision"] = dict(
+                method="compound convex race", sectors=8, source_geometry_unchanged=True,
+                scope="Interactive collision only. Visual mesh and scoring envelope use the original asset.",
+            )
 
     def process_step(self, o):
         """Machine outfeed (conveyor, QC lamp, review camera) and the upstream gate.
@@ -354,4 +398,4 @@ class BearingARXScene:
         return bool(self.physical_completed and self.events.get('response_s', 999) <= self.resolved['response_deadline_s'] and self.tray_valid(o) and self.tray_retention_valid)
 
 
-from .bearing_handoff import BearingARXController  # noqa: E402,F401  (re-export kept at its recorded position)
+from .bearing_handoff import BearingARXController  # noqa: E402,F401
