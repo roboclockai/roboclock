@@ -549,6 +549,27 @@ def test_a_guarded_approach_stops_on_contact(monkeypatch):
     assert "touched down early" in last_results(sent)
 
 
+@pytest.mark.parametrize("args, delay, expected", [
+    ({"until_t": 6}, 0.0, 6.0),
+    ({"until_t": 6}, 0.82, 6.0),
+    ({"until_t": 6}, 1.912, 6.012),
+    ({"until_t": 6}, 7.02, 7.04),
+    ({"until_t": 90}, 0.0, settings.MAX_WAIT),
+    ({"seconds": 6}, 0.82, 6.82),
+    ({"seconds": 0}, 0.0, 0.0),
+])
+def test_wait_across_query_latency(args, delay, expected):
+    """Only the first observation predates the query and its control delay."""
+    rig = skills.Skills([], {}, np.tile(HOME, 2), 1 / DT)
+    call = {"name": "wait", "args": check_call("wait", args)}
+    waiting = rig.run(call, {"sim_time": [0.0]})
+    with pytest.raises(StopIteration):
+        next(waiting)
+        for step in range(1, round(settings.MAX_WAIT / DT) + 2):
+            waiting.send({"sim_time": [delay + step * DT]})
+    assert rig.time == pytest.approx(expected)
+
+
 def test_a_watched_pixel_triggers_the_call_when_it_changes(monkeypatch):
     bench = Bench(red_at=1.0)
     target = bench.tool(1)[:3, 3] + [0.0, 0.0, -0.06]

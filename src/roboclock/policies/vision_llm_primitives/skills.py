@@ -981,9 +981,12 @@ class Skills:
             if fired is None:
                 return "no change at the watched pixel"
             return f"changed at t={fired['t']:.2f} s (colour {fired['before']} -> {fired['after']})"
-        seconds = min(max(args["until_t"] - self.time, 0.0), MAX_WAIT) if "until_t" in args else args["seconds"]
-        if seconds > 0:
-            yield from self.hold(seconds)
+        if "until_t" in args:
+            deadline = min(args["until_t"], self.time + MAX_WAIT)
+            while self.time < deadline - 1e-9:
+                yield from self.step()
+        elif args["seconds"] > 0:
+            yield from self.hold(args["seconds"])
         return ""
 
     def skill_configure(self, call, notes):
