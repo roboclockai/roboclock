@@ -176,6 +176,37 @@ Leading methods of each family on the Easy level, over all 60 tasks. Each step f
 
 Success rates in %, from the [paper](https://arxiv.org/abs/2611.32233). PSR = physical success, TSR = success under all temporal constraints with inference paused, LTSR = the same with inference latency charged to the environment clock. VLM agents act through the tool-augmented end-effector interface. For reference, the privileged scripted oracle reaches 99.2% joint physical and temporal success over all three difficulty levels. The full, searchable table for 30+ methods is on the [RoboClock leaderboard](https://roboclockai.github.io/#leaderboard); the chart is drawn by [`scripts/readme/leaderboard_chart.py`](scripts/readme/leaderboard_chart.py).
 
+### 🙌 Put your model on the board
+
+We would love to see how your policy keeps time. Whether it is a new VLA, a world-action model or an
+agent built on a foundation model, every result helps the community learn what real-time robotics
+takes. RoboClock is hard, so modest numbers are welcome too: the best overall LTSR in the paper is 8.3%.
+
+1. **Evaluate** on the Easy level of all 60 tasks, with measured latency, on the held-out test seeds.
+   Three seeds per task are enough to get on the board; ten make your numbers steadier. Run each of
+   the five environments (`lab`, `hospital`, `household`, `industry`, `sports`):
+
+   ```bash
+   roboclock eval --env lab --policy my_policy:make --task all --difficulty easy \
+       --seeds 10 --seed-start 1000 \
+       --inference-latency measured --control-delay 0.02 --output results/my_policy/lab
+   ```
+
+2. **Pack** the results into one small file with
+   [`pack_submission.py`](https://github.com/roboclockai/leaderboard/blob/main/pack_submission.py):
+
+   ```bash
+   python pack_submission.py results/my_policy -o submission.zip
+   ```
+
+3. **Say hello.** Open a [submission issue](https://github.com/roboclockai/leaderboard/issues/new?template=submission.yml),
+   tell us about your method and attach the file. Your scores come back in a comment within about a minute.
+
+A maintainer then reviews your submission and adds it to the
+[full leaderboard](https://roboclockai.github.io/leaderboard.html). The rules and the scoring are in the
+[submission guide](https://github.com/roboclockai/leaderboard#how-to-submit). Stuck anywhere along the
+way? Open an issue and we will gladly help.
+
 ## 📚 Documentation
 
 The [usage guide](docs/usage.md) covers:
