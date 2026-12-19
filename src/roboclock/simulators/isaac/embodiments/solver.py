@@ -17,5 +17,7 @@ class ChessIKSolver:
         # The chess oracle's targets carry a 3.4 mm offset from its original arm's IK frame.
         # Undo it and solve for the X5's real grasp frame.
         target = np.asarray(target_position) - [0, 0, 0.0034]
-        angles, error = self.rig.kin[self.side].solve(target, rotation, seed=actual[ids])
+        kin = self.rig.kin[self.side]
+        solve = kin.solve_nearby if hasattr(self.rig, "preview_limits") else kin.solve
+        angles, error = solve(target, rotation, seed=actual[ids])
         return ArticulationAction(joint_positions=angles, joint_indices=np.array(ids)), error < 0.02

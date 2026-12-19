@@ -36,7 +36,11 @@ def angular_velocity_from_poses(previous, current, dt):
     a = a / np.linalg.norm(a)
     b = b / np.linalg.norm(b)
     w = b[0] * a[0] + np.dot(b[1:], a[1:])
-    v = -b[0] * a[1:] + a[0] * b[1:] - np.cross(b[1:], a[1:])
+    # The vector part of b * conjugate(a), always a single 3-vector.
+    _, x, y, z = b
+    _, i, j, k = a
+    cross = np.array([y * k - z * j, z * i - x * k, x * j - y * i])
+    v = -b[0] * a[1:] + a[0] * b[1:] - cross
     if w < 0:
         w, v = -w, -v
     length = np.linalg.norm(v)

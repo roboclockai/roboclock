@@ -251,3 +251,23 @@ def test_batched_chess_reads_match_individual_bodies_and_reset_grasp_dwell():
         np.testing.assert_equal(states, original.measure_both(0.02))
         for side in ("white", "black"):
             assert states[side]["objects"]["piece_e7"]["grasped"] == held
+
+
+def test_preview_checks_match_individual_mesh_placements():
+    t = task()
+    rng = np.random.default_rng(47)
+    for i in range(120):
+        pieces = state(t)["objects"]
+        o = pieces[rng.choice(list(pieces))]
+        if i % 4 == 0:
+            o["position"] += rng.normal(size=3) * 0.004
+        elif i % 4 == 1:
+            o["orientation"] += rng.normal(size=4) * 0.05
+        elif i % 4 == 2:
+            o["angular_velocity"] = rng.normal(size=3) * 0.15
+        else:
+            o["supported"] = i % 8 == 3
+        t.batch_checks = False
+        expected = t.pieces_placed(pieces)
+        t.batch_checks = True
+        assert t.pieces_placed(pieces) == expected

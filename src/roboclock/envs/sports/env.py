@@ -21,6 +21,7 @@ from roboclock.envs.base import BenchmarkEnv
 from roboclock.envs.observation import Observation, image_keys
 from roboclock.envs.rates import POLICY_HZ
 from roboclock.envs.sports.joints import JOINT_ORDER, action_bounds
+from roboclock.simulators.isaac.preview import scene_settings
 
 ROBOT_ID = "dual_arx_x5"
 
@@ -63,7 +64,9 @@ class SportsBenchmarkEnv(BenchmarkEnv):
         if runtime is None:
             from roboclock.simulators.isaac.runtime import IsaacRuntime
 
-            runtime = IsaacRuntime(headless=headless, renderer=self.config["visuals"]["renderer"])
+            runtime = IsaacRuntime(
+                headless=headless, realtime=teleop_realtime, renderer=self.config["visuals"]["renderer"]
+            )
             self.owns_runtime = True
         else:
             self.owns_runtime = False
@@ -119,7 +122,8 @@ class SportsBenchmarkEnv(BenchmarkEnv):
         adapter = adapter_class(task_id)(self.runtime, task, self.settings)
         try:
             adapter.preview.enabled = self.realtime
-            adapter.build()
+            with scene_settings(self.realtime):
+                adapter.build()
         except BaseException:
             adapter.close()
             raise

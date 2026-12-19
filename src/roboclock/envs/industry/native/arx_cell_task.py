@@ -97,7 +97,7 @@ def normal_impulse(sample):
 
 
 class ContactBook:
-    def __init__(self, world, product_paths, watched_prefixes=(), *, record_points=False):
+    def __init__(self, world, product_paths, watched_prefixes=(), *, record_points=False, skip_preview_pair=None):
         import omni.physx
         from omni.physx.bindings._physx import ContactEventType
         from pxr import PhysicsSchemaTools
@@ -134,6 +134,8 @@ class ContactBook:
                     interarm = (any(a.startswith('/World/ARX/left/') for a in actors)
                                 and any(a.startswith('/World/ARX/right/') for a in actors))
                     watched = scored or arm or any(a.startswith(tuple(watched_prefixes)) for a in actors)
+                    if preview and not arm and skip_preview_pair and skip_preview_pair(*actors):
+                        watched = False
                     patches[ids] = (actors, colliders, key, scored, arm, patch, interarm) if watched else None
                 info = patches[ids]
                 if info is None:

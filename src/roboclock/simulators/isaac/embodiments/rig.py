@@ -8,10 +8,26 @@ from scipy.spatial.transform import Rotation
 from .assets import asset_path
 from .kinematics import USDKinematics
 
-
 # The TCP mount and measured orientation are both rotations, so their
 # product already belongs to SO(3). Earlier SciPy lacks this fast path.
 _VALID_ROTATION = {"assume_valid": True} if "assume_valid" in inspect.signature(Rotation.from_matrix).parameters else {}
+
+
+def preview_pose(position, orientation, offset):
+    """Compose a WXYZ tool pose with the X5's +90 degree Y grasp mount."""
+    import math
+
+    w, x, y, z = map(float, orientation)
+    scale = 2.0 / (w * w + x * x + y * y + z * z)
+    # Apply the quaternion to the offset using two vector products.
+    i, j, k = offset
+    a, b, c = y * k - z * j, z * i - x * k, x * j - y * i
+    delta = np.array([w * a + y * c - z * b, w * b + z * a - x * c, w * c + x * b - y * a])
+    q = np.array([w - y, x - z, w + y, z + x]) * (0.5 * math.sqrt(scale))
+    # Match the dominant component sign used by Rotation.from_matrix.
+    if q[np.argmax(np.abs(q))] < 0:
+        q = -q
+    return position + (offset + scale * delta), q
 
 
 def joint_gravity_forces(generalized, joint_count):
@@ -197,6 +213,8 @@ class RobotRig:
 
     def pose(self, side):
         p, q = self.tools[side].get_world_pose()
+        if hasattr(self, "preview_limits"):
+            return preview_pose(p, q, self.offsets[side])
         r = Rotation.from_quat(np.roll(q, -1))
         grasp_q = Rotation.from_matrix(r.as_matrix() @ self.tcp_rotation, **_VALID_ROTATION).as_quat()
         return p + r.apply(self.offsets[side]), np.roll(grasp_q, 1)
