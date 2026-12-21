@@ -124,6 +124,37 @@ def boxing_display(task, time):
     return title, action, timer, last, fraction, color, lit
 
 
+def _coach_label(b, path, text, z, height):
+    """Move an alternate quad into view when the message changes.
+
+    Replacing the texture on a stationary quad can leave the previous
+    instruction visible in the policy camera. Keep two quads per line
+    and reuse their transforms. No extra renders or physics steps.
+    """
+    from pxr import Gf, UsdGeom
+
+    if not hasattr(b, "coach_lines"):
+        b.coach_lines = {}
+    home = Gf.Vec3d(0.65, 0.573, z)
+    parked = Gf.Vec3d(0.65, 0.573, -10.0)
+    if path not in b.coach_lines:
+        slots = []
+        for name in (path, path + "Alternate"):
+            vertical_label(b, name, text, parked, [0.80, height])
+            mesh = UsdGeom.Xformable(b.stage.GetPrimAtPath(name))
+            slots.append((name, mesh.GetOrderedXformOps()[0]))
+        b.coach_lines[path] = (None, slots)
+    previous, slots = b.coach_lines[path]
+    if previous == text:
+        return
+    if previous is not None:
+        slots[0][1].Set(parked)
+        slots.reverse()
+        vertical_label(b, slots[0][0], text, parked, [0.80, height])
+    slots[0][1].Set(home)
+    b.coach_lines[path] = (text, slots)
+
+
 def update_boxing(b, task):
     from pxr import Gf, UsdGeom
 
@@ -156,7 +187,7 @@ def update_boxing(b, task):
             ("CoachTimer", timer, 1.475, 0.058),
             ("CoachLast", last, 1.345, 0.035),
         ]:
-            vertical_label(b, screen + "/" + path, text, [0.65, 0.573, z], [0.80, height])
+            _coach_label(b, screen + "/" + path, text, z, height)
         b.coach_signature = signature
     path = screen + "/CoachWindow"
     prim = b.stage.GetPrimAtPath(path)
