@@ -255,6 +255,28 @@ def test_policy_rate_ramps_after_the_latency(monkeypatch, tmp_path, wall_clock):
     assert row["control_steps_per_action"] == 2
 
 
+def test_block_ramps_from_the_last_target_when_the_policy_reuses_its_buffer(monkeypatch, tmp_path):
+    class BufferedPolicy:
+        last_inference_latency = PHYSICS_DT
+
+        def reset(self, observation):
+            self.target = np.zeros(1, dtype=np.float32)
+
+        def act(self, observation):
+            self.target += 1
+            return self.target
+
+    env, _, _ = run(monkeypatch, tmp_path, BufferedPolicy(), policy_hz=25, max_time=0.088)
+    assert env.calls == [
+        ("latency", PHYSICS_DT),
+        ("step", 0.5),
+        ("step", 1.0),
+        ("latency", PHYSICS_DT),
+        ("step", 1.5),
+        ("step", 2.0),
+    ]
+
+
 def test_images_render_only_for_queries_and_rendering_is_not_inference(monkeypatch, tmp_path):
     """A chunked policy reads one observation per query: only those render, at their t_obs,
     and the render time inside act() is not charged as inference latency."""

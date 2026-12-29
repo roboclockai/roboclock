@@ -340,7 +340,8 @@ def _run_block(env, policy, obs, delay, mode, steps, calls, clock=None):
         if not env.done:
             action = np.asarray(action, dtype=np.float32)
             obs = execute_action(env, obs, action, previous, steps, clock)
-            previous = action
+            # A policy can refill the same float32 buffer on its next call.
+            previous = action.copy() if steps > 1 else None
     # Environment time spent under held targets: charged latency plus delay.
     return {"latency_sim_time": latency_time}
 
