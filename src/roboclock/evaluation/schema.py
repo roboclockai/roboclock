@@ -184,9 +184,9 @@ def normalize_result(document: dict, *, environment=None, path=None) -> dict | N
 def collect_results(paths, *, environment=None):
     """Normalized rows from result files, JSONL episode files and directories.
 
-    Named files must hold results. Directories are searched recursively; JSON files
-    that are not results (manifests, configs, offline validations) are returned as
-    skipped.
+    Named files must hold results. Directory searches exclude restarted_attempts.jsonl.
+    Name it explicitly to inspect discarded attempts. Other non-result JSON files
+    (manifests, configs, offline validations) are returned as skipped.
     """
     import json
 
@@ -197,7 +197,11 @@ def collect_results(paths, *, environment=None):
             [path]
             if named
             else sorted(
-                p for p in path.rglob("*") if p.suffix in (".json", ".jsonl") and p.is_file()
+                p
+                for p in path.rglob("*")
+                if p.suffix in (".json", ".jsonl")
+                and p.name != "restarted_attempts.jsonl"
+                and p.is_file()
             )
         )
         for file in files:

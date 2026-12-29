@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from roboclock.evaluation import evaluator
+from roboclock.evaluation.schema import collect_results
 
 PHYSICS_DT = 0.004
 DECIMATION = 5  # 50 Hz environment steps
@@ -621,3 +622,8 @@ def test_restarted_attempts_are_kept_apart(monkeypatch, tmp_path):
         (1, "restarted"),
         (2, "time_budget"),
     ]
+    # Summarizing a run directory should agree with the evaluator's summary.
+    kept, _ = collect_results([tmp_path])
+    assert [row["attempt"] for row in kept] == [3]
+    attempts, _ = collect_results([tmp_path / "restarted_attempts.jsonl"])
+    assert [row["attempt"] for row in attempts] == [1, 2]
